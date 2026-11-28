@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, CheckCircle2, CreditCard, ShoppingBasket, ShieldCheck, Truck } from 'lucide-react';
+import { ArrowRight, CheckCircle2, CreditCard, Leaf, ShoppingBasket, Truck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { CategoryCards } from '../components/CategoryCards';
 import { ProductCard, type StoreProduct } from '../components/ProductCard';
 import { apiGet } from '../lib/api';
+
+const homepageImage = 'https://res.cloudinary.com/ktez00jf/image/upload/f_auto,q_auto,w_1600,dpr_auto/v1794149273/Everyday_Ensentials.jpg';
 
 export function HomePage() {
   const [products, setProducts] = useState<StoreProduct[]>([]);
@@ -13,7 +15,7 @@ export function HomePage() {
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
-    apiGet<{ products: StoreProduct[] }>('/products?limit=4&sort=newest')
+    apiGet<{ products: StoreProduct[] }>('/products?limit=5&sort=newest')
       .then(({ products: rows }) => setProducts(rows))
       .catch(() => setError('We could not load featured products. Please try the catalogue.'))
       .finally(() => setLoading(false));
@@ -21,98 +23,148 @@ export function HomePage() {
 
   return (
     <Layout>
-      <section className="hero">
-        <div className="container hero-grid">
-          <div className="hero-copy">
-            <span className="promo-chip">Freetown grocery delivery</span>
-            <h1>Better groceries for every day.</h1>
-            <p>Discover pantry staples, fresh produce and home essentials in one considered shopping experience, built for Sierra Leone.</p>
-            <div className="hero-actions">
-              <Link to="/catalog" className="primary-btn">Explore the catalogue <ArrowRight size={16} aria-hidden="true" /></Link>
-              <Link to="/auth" className="secondary-btn">Your account</Link>
+      <main>
+        <section className="hero" aria-labelledby="homepage-title">
+          <img
+            className="hero-background-image hero-background-blurred"
+            src={homepageImage}
+            alt=""
+            width="1600"
+            height="1200"
+            loading="eager"
+            decoding="async"
+          />
+          <img
+            className="hero-background-image hero-background-sharp"
+            src={homepageImage}
+            alt=""
+            width="1600"
+            height="1200"
+            loading="eager"
+            decoding="async"
+          />
+          <div className="container hero-inner">
+            <div className="hero-copy">
+              <span className="promo-chip"><Leaf size={15} aria-hidden="true" /> Everyday groceries in Freetown</span>
+              <h1 id="homepage-title">Fresh groceries, delivered to your door.</h1>
+              <p>Shop fresh produce, pantry staples and home essentials, with current prices and stock information as you browse.</p>
+              <div className="hero-actions">
+                <Link to="/catalog" className="primary-btn">Shop Now <ArrowRight size={17} aria-hidden="true" /></Link>
+                <Link to="/catalog?sort=newest" className="secondary-btn">Explore Products</Link>
+              </div>
             </div>
-            <div className="hero-perks">
-              <span><Truck size={17} aria-hidden="true" /> Delivery across Freetown</span>
-              <span><ShieldCheck size={17} aria-hidden="true" /> Secure hosted payment options</span>
+            <div className="hero-floating-note hero-stock-note" aria-label="Current stock information">
+              <span className="hero-note-icon"><ShoppingBasket size={19} aria-hidden="true" /></span>
+              <span><strong>Current stock</strong><small>Availability while you shop</small></span>
+            </div>
+            <div className="hero-floating-note hero-price-note" aria-label="Clear prices in Sierra Leonean leones">
+              <span className="hero-note-icon"><CreditCard size={19} aria-hidden="true" /></span>
+              <span><strong>Clear SLE prices</strong><small>See prices across the catalogue</small></span>
             </div>
           </div>
-          <div className="hero-panel hero-image-panel">
+        </section>
+
+        <section className="container service-section" id="shopping-information" aria-label="Shopping information">
+          <div className="service-card">
+            <ShoppingBasket size={22} aria-hidden="true" />
+            <div><h3>Current catalogue</h3><p>Browse available products and see stock information while you shop.</p></div>
+          </div>
+          <div className="service-card">
+            <CheckCircle2 size={22} aria-hidden="true" />
+            <div><h3>Clear SLE pricing</h3><p>Review product prices and your cart subtotal as you shop.</p></div>
+          </div>
+          <div className="service-card">
+            <Truck size={22} aria-hidden="true" />
+            <div><h3>Freetown delivery</h3><p>Shop online for delivery across Freetown.</p></div>
+          </div>
+          <div className="service-card">
+            <CreditCard size={22} aria-hidden="true" />
+            <div><h3>Checkout options</h3><p>Choose cash on delivery or hosted payment at checkout.</p></div>
+          </div>
+        </section>
+
+        <section className="section container" id="categories">
+          <div className="section-header">
+            <div><p className="eyebrow">Explore the aisles</p><h2>Shop by category</h2></div>
+            <Link to="/catalog" className="text-link">View all products <ArrowRight size={16} /></Link>
+          </div>
+          <CategoryCards />
+        </section>
+
+        <section className="section container featured-products">
+          <div className="section-header">
+            <div><p className="eyebrow">Fresh from the catalogue</p><h2>Recently added</h2></div>
+            <Link to="/catalog" className="text-link">Browse catalogue <ArrowRight size={16} /></Link>
+          </div>
+          {loading && <div className="product-grid">{Array.from({ length: 5 }, (_, index) => <div key={index} className="skeleton product-skeleton" />)}</div>}
+          {!loading && error && <div className="notice notice-error">{error}</div>}
+          {!loading && !error && products.length === 0 && (
+            <div className="empty-state">
+              <h2>New picks are on the way</h2>
+              <p>There are no featured products to show right now. Browse the catalogue for current availability.</p>
+              <Link to="/catalog" className="text-link">Browse all groceries <ArrowRight size={16} /></Link>
+            </div>
+          )}
+          {!loading && !error && products.length > 0 && (
+            <div className="product-grid">
+              {products.map((product) => (
+                <ProductCard key={product.id} product={product} onNotice={setNotice} />
+              ))}
+            </div>
+          )}
+          {notice && <p className="notice" role="status">{notice}</p>}
+        </section>
+
+        <section className="container promo-showcase" aria-label="Featured shopping picks">
+          <article className="promo-card promo-card--shopping">
             <img
-              className="hero-main-image"
-              src="https://res.cloudinary.com/ktez00jf/image/upload/f_auto,q_auto,w_1200,dpr_auto/v1794149273/Everyday_Ensentials.jpg"
-              alt="A shopper choosing fresh produce in a supermarket"
-              width="1200"
-              height="1200"
-              loading="eager"
+              className="promo-card-image"
+              src="https://res.cloudinary.com/ktez00jf/image/upload/v1795885451/Screenshot_2026-11-28_144722.png"
+              alt="A shopper choosing groceries in a supermarket"
+              width="1672"
+              height="615"
+              loading="lazy"
               decoding="async"
             />
-            <div className="hero-card">
-              <span className="promo-chip">Weekly shopping</span>
-              <h2>Everyday essentials, made easy.</h2>
-              <p>Browse a curated selection with transparent pricing and real stock checks.</p>
-              <Link className="text-link" to="/catalog">Shop all groceries <ArrowRight size={16} /></Link>
+            <div className="promo-card-copy">
+              <p className="promo-card-eyebrow">Your everyday shop</p>
+              <h2>Good food, made easy.</h2>
+              <Link to="/catalog" className="promo-card-link">
+                Explore the catalogue <ArrowRight size={17} aria-hidden="true" />
+              </Link>
             </div>
-          </div>
-        </div>
-      </section>
+          </article>
+          <article className="promo-card promo-card--produce">
+            <img
+              className="promo-card-image"
+              src="https://res.cloudinary.com/ktez00jf/image/upload/v1795885266/Screenshot_2026-11-28_164801.png"
+              alt="A basket filled with fresh fruit and vegetables"
+              width="1287"
+              height="720"
+              loading="lazy"
+              decoding="async"
+            />
+            <div className="promo-card-copy">
+              <p className="promo-card-eyebrow">Fresh ideas for the table</p>
+              <h2>Bring a little freshness home.</h2>
+              <Link to="/catalog?category=fruits-vegetables" className="promo-card-link">
+                Shop fresh produce <ArrowRight size={17} aria-hidden="true" />
+              </Link>
+            </div>
+          </article>
+        </section>
 
-      <section className="section container">
-        <div className="section-header">
-          <div><p className="eyebrow">Explore the aisles</p><h2>Shop by category</h2></div>
-          <Link to="/catalog" className="text-link">View all products <ArrowRight size={16} /></Link>
-        </div>
-        <CategoryCards />
-      </section>
-
-      <section className="section container">
-        <div className="section-header">
-          <div><p className="eyebrow">Fresh from the catalogue</p><h2>Recently added</h2></div>
-          <Link to="/catalog" className="text-link">Browse catalogue <ArrowRight size={16} /></Link>
-        </div>
-        {loading && <div className="product-grid">{Array.from({ length: 4 }, (_, index) => <div key={index} className="skeleton product-skeleton" />)}</div>}
-        {!loading && error && <div className="notice notice-error">{error}</div>}
-        {!loading && !error && products.length === 0 && (
-          <div className="empty-state">
-            <h2>New picks are on the way</h2>
-            <p>There are no featured products to show right now. Browse the catalogue for current availability.</p>
-            <Link to="/catalog" className="text-link">Browse all groceries <ArrowRight size={16} /></Link>
+        <section className="weekly-offer" id="our-approach">
+          <div className="container offer-content">
+            <div>
+              <p className="eyebrow">A simpler way to shop</p>
+              <h2>Everyday essentials, all in one place.</h2>
+              <p>Browse the current catalogue, compare prices and build your basket at your own pace.</p>
+            </div>
+            <Link to="/catalog?sort=price-asc" className="secondary-btn">Browse by price <ArrowRight size={16} /></Link>
           </div>
-        )}
-        {!loading && !error && products.length > 0 && (
-          <div className="product-grid">
-            {products.map((product) => (
-              <ProductCard key={product.id} product={product} onNotice={setNotice} />
-            ))}
-          </div>
-        )}
-        {notice && <p className="notice" role="status">{notice}</p>}
-      </section>
-
-      <section className="weekly-offer">
-        <div className="container offer-content">
-          <div>
-            <p className="eyebrow">Plan your next shop</p>
-            <h2>Make the everyday shop simpler.</h2>
-            <p>Browse the current catalogue, compare prices and build your basket at your own pace.</p>
-          </div>
-          <Link to="/catalog?sort=price-asc" className="secondary-btn">Browse by price <ArrowRight size={16} /></Link>
-        </div>
-      </section>
-
-      <section className="section container service-section" aria-label="Shopping information">
-        <div className="service-card">
-          <ShoppingBasket size={23} aria-hidden="true" />
-          <div><h3>Current catalogue</h3><p>Browse available products and see stock information while you shop.</p></div>
-        </div>
-        <div className="service-card">
-          <CheckCircle2 size={23} aria-hidden="true" />
-          <div><h3>Clear SLE pricing</h3><p>Review your cart subtotal as soon as you add or adjust an item.</p></div>
-        </div>
-        <div className="service-card">
-          <CreditCard size={23} aria-hidden="true" />
-          <div><h3>Secure checkout options</h3><p>Choose cash on delivery or continue to hosted payment at checkout.</p></div>
-        </div>
-      </section>
+        </section>
+      </main>
     </Layout>
   );
 }

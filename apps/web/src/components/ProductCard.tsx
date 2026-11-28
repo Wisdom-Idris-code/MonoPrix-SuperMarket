@@ -105,23 +105,26 @@ export const ProductCard = memo(function ProductCard({ product, onNotice }: Prop
         />
         {product.imageStatus !== 'APPROVED' && <span className="image-status">Image needed</span>}
       </Link>
-      <div className="product-category">{product.category.name}</div>
       {product.brand && <div className="product-brand">{product.brand}</div>}
       <Link to={`/products/${product.slug}`} className="product-name">{product.name}</Link>
-      <label className="field product-option">
-        <span>Package size</span>
-        <select
-          aria-label={`Package size for ${product.name}`}
-          value={selectedVariant.id}
-          onChange={(event) => setSelectedVariantId(event.target.value)}
-        >
-          {variants.map((variant) => (
-            <option key={variant.id} value={variant.id} disabled={!variant.isActive}>
-              {variant.name} · {variant.quantity} {variant.unit} — {formatSLE(variant.price)}
-            </option>
-          ))}
-        </select>
-      </label>
+      {variants.length > 1 ? (
+        <label className="field product-option">
+          <span>Package size</span>
+          <select
+            aria-label={`Package size for ${product.name}`}
+            value={selectedVariant.id}
+            onChange={(event) => setSelectedVariantId(event.target.value)}
+          >
+            {variants.map((variant) => (
+              <option key={variant.id} value={variant.id} disabled={!variant.isActive}>
+                {variant.name} · {variant.quantity} {variant.unit}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <p className="product-package-size">{selectedVariant.name} · {selectedVariant.quantity} {selectedVariant.unit}</p>
+      )}
       <div className="product-meta">
         <span className="product-price">{formatSLE(selectedVariant.price)}</span>
         <span className={selectedVariant.stock > 0 ? 'stock-copy' : 'stock-copy out-of-stock'}>

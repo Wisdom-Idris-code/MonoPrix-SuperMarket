@@ -12,6 +12,7 @@ export function CatalogPage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
+  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [categoryError, setCategoryError] = useState('');
@@ -49,11 +50,12 @@ export function CatalogPage() {
     if (category) search.set('category', category);
     if (minPrice) search.set('minPrice', minPrice);
     if (maxPrice) search.set('maxPrice', maxPrice);
-    apiGet<{ products: StoreProduct[]; pagination: { pages: number } }>(`/products?${search}`)
+    apiGet<{ products: StoreProduct[]; pagination: { pages: number; total: number } }>(`/products?${search}`)
       .then((result) => {
         if (active) {
           setProducts(result.products);
           setPages(Math.max(result.pagination.pages, 1));
+          setTotal(result.pagination.total);
         }
       })
       .catch((issue: unknown) => {
@@ -127,6 +129,13 @@ export function CatalogPage() {
             {categoryError && <p className="field-error" role="status">{categoryError}</p>}
           </aside>
           <section className="catalog-results" aria-live="polite">
+            {!loading && !error && (
+              <p className="catalog-count">
+                {total === 0
+                  ? '0 products'
+                  : `Showing ${Math.min((page - 1) * 20 + 1, total)}–${Math.min(page * 20, total)} of ${total} products`}
+              </p>
+            )}
             {notice && <p className="notice" role="status">{notice}</p>}
             {loading && <div className="product-grid">{Array.from({ length: 8 }, (_, index) => <div key={index} className="skeleton product-skeleton" />)}</div>}
             {!loading && error && <div className="notice notice-error">{error}</div>}

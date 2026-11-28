@@ -1,25 +1,40 @@
-import { useCallback, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Search, ShoppingCart } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { ChevronDown, Menu, Search, ShoppingCart, UserRound, X } from 'lucide-react';
 import { apiPost } from '../lib/api';
 import { useAuthStore, useCartStore } from '../lib/store';
 import { CartDrawer } from './CartDrawer';
 
 export function Layout({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [cartOpen, setCartOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const cartButtonRef = useRef<HTMLButtonElement>(null);
   const cartItems = useCartStore((state) => state.items);
   const user = useAuthStore((state) => state.user);
   const setUser = useAuthStore((state) => state.setUser);
   const clearCart = useCartStore((state) => state.clear);
   const totalItems = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+  const canAccessCart = user?.role !== 'ADMIN' && user?.role !== 'STAFF';
   const closeCart = useCallback(() => setCartOpen(false), []);
+  const closeMobileMenu = useCallback(() => setMobileMenuOpen(false), []);
+
+  useEffect(() => {
+    if (!location.hash) return;
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView({
+        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [location.hash, location.pathname]);
 
   function search(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const query = new FormData(event.currentTarget).get('q')?.toString().trim() ?? '';
+    setMobileSearchOpen(false);
     navigate(query ? `/catalog?q=${encodeURIComponent(query)}` : '/catalog');
   }
 
@@ -34,51 +49,92 @@ export function Layout({ children }: { children: React.ReactNode }) {
     }
   }
 
+  const accountPath = user
+    ? user.role === 'ADMIN' || user.role === 'STAFF' ? '/dashboard' : '/orders'
+    : '/auth';
+
   return (
     <>
       <div className="announcement-strip">Online grocery shopping for Freetown · Current stock and final totals confirmed at checkout</div>
       <header className="site-header">
         <div className="container topbar">
-          <Link to="/" className="brand-logo">
+          <Link to="/" className="brand-logo" onClick={closeMobileMenu} aria-label="Monoprix home">
             MONO<span>PRIX</span>
           </Link>
-          <nav className="nav">
-            <Link to="/">Home</Link>
-            <Link to="/catalog">Shop groceries</Link>
-            <Link to="/orders">Orders</Link>
-            {(user?.role === 'ADMIN' || user?.role === 'STAFF') && <Link to="/dashboard">Operations</Link>}
+          <nav id="main-navigation" className={mobileMenuOpen ? 'nav is-open' : 'nav'} aria-label="Main navigation">
+            <NavLink to="/" end onClick={closeMobileMenu}>Home</NavLink>
+            <NavLink to="/catalog" onClick={closeMobileMenu}>Shop</NavLink>
+            <details className="nav-dropdown">
+              <summary>Categories <ChevronDown size={14} aria-hidden="true" /></summary>
+              <div className="nav-dropdown-menu">
+                <Link to="/#categories" onClick={closeMobileMenu}>Shop by category</Link>
+                <Link to="/catalog" onClick={closeMobileMenu}>All groceries</Link>
+              </div>
+            </details>
+            <Link to="/#our-approach" onClick={closeMobileMenu}>About</Link>
+            <Link to="/#contact" onClick={closeMobileMenu}>Contact</Link>
+            <NavLink to="/orders" onClick={closeMobileMenu}>Orders</NavLink>
+            {(user?.role === 'ADMIN' || user?.role === 'STAFF') && <NavLink to="/dashboard" onClick={closeMobileMenu}>Operations</NavLink>}
           </nav>
           <div className="header-actions">
-            <form onSubmit={search} className="header-search" role="search">
+            <button
+              type="button"
+              className="mobile-search-toggle"
+              aria-label={mobileSearchOpen ? 'Close product search' : 'Open product search'}
+              aria-expanded={mobileSearchOpen}
+              onClick={() => setMobileSearchOpen((open) => !open)}
+            >
+              {mobileSearchOpen ? <X size={19} aria-hidden="true" /> : <Search size={19} aria-hidden="true" />}
+            </button>
+            <form onSubmit={search} className={mobileSearchOpen ? 'header-search is-open' : 'header-search'} role="search">
               <Search size={17} aria-hidden="true" />
-              <input name="q" aria-label="Search groceries" placeholder="Search groceries" />
+              <input name="q" aria-label="Search groceries" placeholder="Search products..." />
             </form>
             {user ? (
               <div className="account-actions">
+                <Link to={accountPath} className="account-link" aria-label="Your account">
+                  <UserRound size={18} aria-hidden="true" /><span>Account</span>
+                </Link>
                 <span className="account-name">{user.name}</span>
                 <button type="button" className="text-button" onClick={logout}>Sign out</button>
               </div>
-            ) : <Link to="/auth" style={{ fontWeight: 700 }}>Sign in</Link>}
+            ) : (
+              <Link to="/auth" className="account-link" aria-label="Sign in to your account">
+                <UserRound size={18} aria-hidden="true" /><span>Sign in</span>
+              </Link>
+            )}
+            {canAccessCart && (
+              <button
+                ref={cartButtonRef}
+                type="button"
+                className="header-cart-button"
+                aria-label={`Open cart, ${totalItems} ${totalItems === 1 ? 'item' : 'items'}`}
+                aria-haspopup="dialog"
+                aria-expanded={cartOpen}
+                onClick={() => setCartOpen(true)}
+              >
+                <span className="cart-icon-target" data-cart-target>
+                  <ShoppingCart size={19} aria-hidden="true" />
+                  <span className="cart-count-badge" data-cart-count>{totalItems}</span>
+                </span>
+                <span className="cart-label">Cart</span>
+              </button>
+            )}
             <button
-              ref={cartButtonRef}
               type="button"
-              className="header-cart-button"
-              aria-label={`Open cart, ${totalItems} ${totalItems === 1 ? 'item' : 'items'}`}
-              aria-haspopup="dialog"
-              aria-expanded={cartOpen}
-              onClick={() => setCartOpen(true)}
+              className="mobile-menu-toggle"
+              aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+              aria-controls="main-navigation"
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen((open) => !open)}
             >
-              <span className="cart-icon-target" data-cart-target>
-                <ShoppingCart size={20} aria-hidden="true" />
-                <span className="cart-count-badge" data-cart-count>{totalItems}</span>
-              </span>
-              <span>Cart</span>
+              {mobileMenuOpen ? <X size={20} aria-hidden="true" /> : <Menu size={20} aria-hidden="true" />}
             </button>
           </div>
         </div>
       </header>
       {children}
-      <footer className="site-footer">
+      <footer className="site-footer" id="contact">
         <div className="container footer-grid">
           <div>
             <div className="brand-logo footer-logo">MONO<span>PRIX</span></div>
@@ -94,17 +150,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <h4 style={{ marginBottom: 14 }}>Support</h4>
             <p><Link to="/orders">Order history</Link></p>
             <p><Link to="/auth">Your account</Link></p>
-            <p><Link to="/cart">Shopping cart</Link></p>
+            {canAccessCart && <p><Link to="/cart">Shopping cart</Link></p>}
           </div>
           <div>
             <h4 style={{ marginBottom: 14 }}>Store details</h4>
             <p>Freetown, Sierra Leone</p>
             <p>Clear SLE pricing</p>
-            <p>Secure hosted payment options</p>
+            <p>Cash on delivery or hosted payment options</p>
           </div>
         </div>
       </footer>
-      <CartDrawer open={cartOpen} onClose={closeCart} returnFocusRef={cartButtonRef} />
+      {canAccessCart && <CartDrawer open={cartOpen} onClose={closeCart} returnFocusRef={cartButtonRef} />}
     </>
   );
 }
