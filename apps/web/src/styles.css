@@ -990,7 +990,7 @@ td select { max-width: 170px; padding: 7px; border: 1px solid #e0dbd4; border-ra
   .service-card h3 { font-size: .75rem; }
   .service-card p { font-size: .67rem; line-height: 1.4; }
   .section { padding: 52px 0; }
-  .section-header { align-items: flex-end; }
+  .section-header { align-items: flex-start; }
   .section-header h2 { font-size: 2rem; }
   .section-header > .text-link { flex: 0 0 auto; font-size: .76rem; }
   .category-grid { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 11px; }
@@ -1224,21 +1224,36 @@ td select { max-width: 170px; padding: 7px; border: 1px solid #e0dbd4; border-ra
   .header-cart-button:hover { background: #FBEDEA; color: var(--color-red); }
   .hero::before {
     background:
-      linear-gradient(180deg, rgba(251,247,242,.94) 0%, rgba(251,247,242,.88) 43%, rgba(251,247,242,.35) 76%, var(--color-ivory) 100%),
-      linear-gradient(90deg, rgba(251,247,242,.34), rgba(251,247,242,.04));
+      linear-gradient(90deg, rgba(251,247,242,.94) 0%, rgba(251,247,242,.86) 30%, rgba(251,247,242,.6) 52%, rgba(251,247,242,.24) 78%, rgba(251,247,242,.04) 100%),
+      linear-gradient(180deg, rgba(251,247,242,.1) 0%, rgba(251,247,242,0) 52%, rgba(251,247,242,.08) 100%);
+  }
+  .hero {
+    min-height: clamp(460px, 118vw, 520px);
+    padding: 32px 0 34px;
+  }
+  .hero-inner { padding-bottom: 0; }
+  .hero-copy .promo-chip { margin-bottom: 12px; }
+  .hero-copy h1 {
+    max-width: 12ch;
+    font-size: clamp(2.4rem, 10vw, 2.7rem);
+  }
+  .hero-copy p {
+    max-width: 38ch;
+    margin-bottom: 18px;
+    font-size: .92rem;
   }
   .hero-background-blurred {
-    opacity: .55;
-    -webkit-mask-image: linear-gradient(180deg, #000 0%, rgba(0,0,0,.7) 34%, transparent 72%);
-    mask-image: linear-gradient(180deg, #000 0%, rgba(0,0,0,.7) 34%, transparent 72%);
+    display: none;
   }
   .hero-background-sharp {
-    left: 0;
+    inset: 0;
     width: 100%;
+    height: 100%;
     opacity: 1;
-    object-position: 66% center;
-    -webkit-mask-image: linear-gradient(180deg, transparent 0%, rgba(0,0,0,.25) 35%, #000 63%, #000 100%);
-    mask-image: linear-gradient(180deg, transparent 0%, rgba(0,0,0,.25) 35%, #000 63%, #000 100%);
+    object-fit: contain;
+    object-position: center;
+    -webkit-mask-image: none;
+    mask-image: none;
   }
   .catalog-page.container { width: min(100% - 28px, 620px); }
   .catalog-heading { padding: 22px 18px; }
