@@ -71,8 +71,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 <Link to="/catalog" onClick={closeMobileMenu}>All groceries</Link>
               </div>
             </details>
-            <Link to="/#our-approach" onClick={closeMobileMenu}>About</Link>
-            <Link to="/#contact" onClick={closeMobileMenu}>Contact</Link>
+            <NavLink to="/about" onClick={closeMobileMenu}>About Us</NavLink>
+            <NavLink to="/contact" onClick={closeMobileMenu}>Contact Us</NavLink>
             <NavLink to="/orders" onClick={closeMobileMenu}>Orders</NavLink>
             {(user?.role === 'ADMIN' || user?.role === 'STAFF') && <NavLink to="/dashboard" onClick={closeMobileMenu}>Operations</NavLink>}
           </nav>
@@ -150,6 +150,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <h4 style={{ marginBottom: 14 }}>Support</h4>
             <p><Link to="/orders">Order history</Link></p>
             <p><Link to="/auth">Your account</Link></p>
+            <p><Link to="/about">About us</Link></p>
+            <p><Link to="/contact">Contact us</Link></p>
             {canAccessCart && <p><Link to="/cart">Shopping cart</Link></p>}
           </div>
           <div>

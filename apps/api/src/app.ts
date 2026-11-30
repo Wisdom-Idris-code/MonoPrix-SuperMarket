@@ -12,6 +12,7 @@ import ordersRouter from './routes/orders.js';
 import paymentsRouter, { monimeWebhookHandler } from './routes/payments.js';
 import adminRouter from './routes/admin.js';
 import assetsRouter from './routes/assets.js';
+import contactRouter from './routes/contact.js';
 
 const app = express();
 
@@ -89,6 +90,7 @@ app.use('/api/v1/cart', cartRouter);
 app.use('/api/v1/orders', ordersRouter);
 app.use('/api/v1/payments', paymentsRouter);
 app.use('/api/v1/admin', adminRouter);
+app.use('/api/v1/contact', contactRouter);
 
 app.use((_req, res) => res.status(404).json({ error: 'Endpoint not found.' }));
 app.use(errorHandler);

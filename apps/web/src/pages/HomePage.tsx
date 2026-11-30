@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, CheckCircle2, CreditCard, Leaf, ShoppingBasket, Truck } from 'lucide-react';
+import { ArrowRight, CheckCircle2, CreditCard, ShoppingBasket, Truck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { CategoryCards } from '../components/CategoryCards';
@@ -45,21 +45,15 @@ export function HomePage() {
           />
           <div className="container hero-inner">
             <div className="hero-copy">
-              <span className="promo-chip"><Leaf size={15} aria-hidden="true" /> Everyday groceries in Freetown</span>
               <h1 id="homepage-title">Fresh groceries, delivered to your door.</h1>
-              <p>Shop fresh produce, pantry staples and home essentials, with current prices and stock information as you browse.</p>
+              <p>
+                Discover <strong className="hero-highlight-primary">fresh produce</strong>, pantry staples and home essentials.
+                Check <strong className="hero-highlight-secondary">current prices and availability</strong> as you build your basket.
+              </p>
               <div className="hero-actions">
                 <Link to="/catalog" className="primary-btn">Shop Now <ArrowRight size={17} aria-hidden="true" /></Link>
                 <Link to="/catalog?sort=newest" className="secondary-btn">Explore Products</Link>
               </div>
-            </div>
-            <div className="hero-floating-note hero-stock-note" aria-label="Current stock information">
-              <span className="hero-note-icon"><ShoppingBasket size={19} aria-hidden="true" /></span>
-              <span><strong>Current stock</strong><small>Availability while you shop</small></span>
-            </div>
-            <div className="hero-floating-note hero-price-note" aria-label="Clear prices in Sierra Leonean leones">
-              <span className="hero-note-icon"><CreditCard size={19} aria-hidden="true" /></span>
-              <span><strong>Clear SLE prices</strong><small>See prices across the catalogue</small></span>
             </div>
           </div>
         </section>
@@ -81,6 +75,45 @@ export function HomePage() {
             <CreditCard size={22} aria-hidden="true" />
             <div><h3>Checkout options</h3><p>Choose cash on delivery or hosted payment at checkout.</p></div>
           </div>
+        </section>
+
+        <section className="container home-feature-showcase" aria-label="Featured ways to shop">
+          <article className="home-feature-card home-feature-card--checkout">
+            <img
+              className="home-feature-image"
+              src="https://res.cloudinary.com/ktez00jf/image/upload/v1796050649/pexels-imin-technology-276315592-12935094.jpg"
+              alt="A customer completing a grocery purchase at a checkout"
+              width="2000"
+              height="1333"
+              loading="lazy"
+              decoding="async"
+            />
+            <div className="home-feature-copy">
+              <p className="home-feature-eyebrow">YOUR EVERYDAY SHOP</p>
+              <h2>Make your next grocery shop a little easier.</h2>
+              <Link to="/catalog" className="home-feature-link">
+                Start browsing <ArrowRight size={18} aria-hidden="true" />
+              </Link>
+            </div>
+          </article>
+          <article className="home-feature-card home-feature-card--fresh">
+            <img
+              className="home-feature-image"
+              src="https://res.cloudinary.com/ktez00jf/image/upload/v1796052040/Sup-exper.png"
+              alt="A woman choosing groceries from a shopping bag at home"
+              width="1024"
+              height="682"
+              loading="lazy"
+              decoding="async"
+            />
+            <div className="home-feature-copy">
+              <p className="home-feature-eyebrow">FRESH PICKS</p>
+              <h2>Fresh finds for your table.</h2>
+              <Link to="/catalog?category=fresh-produce" className="home-feature-link">
+                Shop fresh produce <ArrowRight size={18} aria-hidden="true" />
+              </Link>
+            </div>
+          </article>
         </section>
 
         <section className="section container" id="categories">

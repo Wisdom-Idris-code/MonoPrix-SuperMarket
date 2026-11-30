@@ -1,5 +1,46 @@
 import { expect, test } from '@playwright/test';
 
+test('about and contact routes render and navigation works', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'About Us' }).click();
+  await expect(page).toHaveURL(/\/about$/);
+  await expect(page.getByRole('heading', { name: 'Everyday shopping, made better.', exact: true })).toBeVisible();
+  await expect(page).toHaveTitle('About Monoprix Supermarket');
+
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Contact Us' }).click();
+  await expect(page).toHaveURL(/\/contact$/);
+  await expect(page.getByRole('heading', { name: "We're here to help.", exact: true })).toBeVisible();
+  await expect(page).toHaveTitle('Contact Monoprix Supermarket');
+
+  await page.reload();
+  await expect(page.getByRole('heading', { name: "We're here to help.", exact: true })).toBeVisible();
+});
+
+test('contact form validates and clearly handles unavailable delivery', async ({ page }) => {
+  await page.route('**/api/v1/contact', async (route) => {
+    await route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        error: 'Online enquiries are currently unavailable. Please call the store for assistance.',
+        code: 'CONTACT_NOT_CONFIGURED',
+      }),
+    });
+  });
+
+  await page.goto('/contact');
+  await page.getByRole('button', { name: 'Send enquiry' }).click();
+  await expect(page.getByText('Enter your full name.')).toBeVisible();
+  await expect(page.getByText('Enter a valid email address.')).toBeVisible();
+
+  await page.getByLabel('Full name').fill('E2E Customer');
+  await page.getByLabel('Email address').fill('e2e@example.test');
+  await page.getByLabel('Subject').fill('Product question');
+  await page.getByLabel('Message').fill('Please confirm availability of this product.');
+  await page.getByRole('button', { name: 'Send enquiry' }).click();
+  await expect(page.getByRole('alert')).toContainText('Online enquiries are currently unavailable');
+});
+
 test('auth form validates by mode and submits login without a name field', async ({ page }) => {
   let loginPayload: unknown;
   let loginRequests = 0;
