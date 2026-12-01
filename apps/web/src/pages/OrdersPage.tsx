@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { apiGet } from '../lib/api';
 import { formatSLE, useAuthStore } from '../lib/store';
+import { formatVariantPackageSize } from '../lib/variantFormat';
 
 type Order = {
   id: string;
@@ -121,7 +122,9 @@ export function OrdersPage() {
                     <div className="row-line" key={item.id}>
                       <span>
                         {item.productName}
-                        {item.variantName && <small> · {item.variantName}{item.variantQuantity && item.variantUnit ? ` (${item.variantQuantity} ${item.variantUnit})` : ''}</small>}
+                        {item.variantName && <small> · {item.variantQuantity && item.variantUnit
+                          ? formatVariantPackageSize(item.variantName, item.variantQuantity, item.variantUnit)
+                          : item.variantName}</small>}
                         <small> × {item.quantity}</small>
                       </span>
                       <strong>{formatSLE(item.totalPrice)}</strong>

@@ -192,12 +192,65 @@ const productSchema = z.object({
   variants: productVariantsSchema.optional(),
 });
 
+const packageSizeSchema = z.string().trim().min(1, 'Enter a package size.')
+  .max(100)
+  .regex(/^\d{1,9}(?:\.\d{1,3})?\s*(?:kg|g|litres?|liters?|ml|pieces?|packs?)$/i, 'Use a quantity and unit, such as 400 g, 1 litre, or 6 pieces.')
+  .refine((value) => Number(value.match(/^(\d{1,9}(?:\.\d{1,3})?)/)?.[1]) > 0, 'Package size must be greater than zero.')
+  .transform((value) => {
+    const match = value.match(/^(\d{1,9}(?:\.\d{1,3})?)\s*(kg|g|litres?|liters?|ml|pieces?|packs?)$/i)!;
+    const quantity = match[1];
+    const rawUnit = match[2].toLowerCase();
+    const unit = rawUnit.startsWith('liter') || rawUnit.startsWith('litre')
+      ? 'litre'
+      : rawUnit === 'piece' || rawUnit === 'pieces'
+        ? 'pieces'
+        : rawUnit === 'pack' || rawUnit === 'packs'
+          ? 'packs'
+          : rawUnit;
+    const labelUnit = ['g', 'kg', 'ml'].includes(unit) ? unit : ` ${unit}`;
+    return { label: `${quantity}${labelUnit}`, quantity, unit };
+  });
+
+const simplifiedProductSchema = z.object({
+  name: z.string().trim().min(2, 'Please enter a product name.').max(160),
+  categoryId: z.string().min(1, 'Please select a product category.'),
+  description: z.string().trim().max(3000).optional().default(''),
+  imageUrl: z.string().url('A valid image URL is required.'),
+  thumbnailUrl: z.string().url().optional(),
+  cloudinaryPublicId: z.string().trim().max(200).optional(),
+  altText: z.string().trim().max(250).optional(),
+  sourcePageUrl: z.string().trim().url('Source page must be a valid URL.').optional().or(z.literal('').transform(() => undefined)),
+  license: z.string().trim().max(500).optional(),
+  attribution: z.string().trim().max(500).optional().or(z.literal('').transform(() => undefined)),
+  reviewedAt: z.string().datetime().optional(),
+  imageStatus: z.enum(['APPROVED', 'NEEDS_IMAGE', 'NEEDS_REVIEW']).default('NEEDS_REVIEW'),
+  packages: z.array(z.object({
+    packageSize: packageSizeSchema,
+    price: z.string().regex(/^\d+(\.\d{1,2})?$/, 'Enter a valid price greater than zero.')
+      .refine((value) => Number(value) > 0 && Number(value) <= 9999999999.99, 'Enter a valid price greater than zero.'),
+    stock: z.number().int().min(0, 'Stock quantity cannot be negative.').max(100000),
+  })).min(1, 'Add at least one package size.').max(50).superRefine((packages, context) => {
+    const sizes = new Set<string>();
+    packages.forEach((item, index) => {
+      const key = `${Number(item.packageSize.quantity)}:${item.packageSize.unit}`;
+      if (sizes.has(key)) {
+        context.addIssue({ code: 'custom', message: 'Package sizes must be unique.', path: [index, 'packageSize'] });
+      }
+      sizes.add(key);
+    });
+  }),
+}).superRefine((value, context) => {
+  if (value.imageStatus === 'APPROVED' && value.reviewedAt === undefined) {
+    context.addIssue({ code: 'custom', message: 'An approval timestamp is required when approving a product image.', path: ['reviewedAt'] });
+  }
+});
+
 function productSlug(name: string) {
   return name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
 }
 
 router.post('/products', requirePermission('catalog:write'), asyncHandler(async (req, res) => {
-  const input = parseBody(productSchema.superRefine((value, context) => {
+  const legacyProductSchema = productSchema.superRefine((value, context) => {
     if (value.imageStatus === 'APPROVED' && value.reviewedAt === undefined) {
       context.addIssue({ code: 'custom', message: 'An approval timestamp is required when approving a product image.', path: ['reviewedAt'] });
     }
@@ -208,7 +261,45 @@ router.post('/products', requirePermission('catalog:write'), asyncHandler(async 
       const defaultVariant = value.variants.find((variant) => variant.isDefault);
       if (defaultVariant?.sku !== value.sku) context.addIssue({ code: 'custom', message: 'The default variant SKU must match the product SKU.', path: ['sku'] });
     }
-  }), req);
+  });
+  const usesSimplifiedForm = typeof req.body === 'object'
+    && req.body !== null
+    && Object.prototype.hasOwnProperty.call(req.body, 'packages');
+  const input = usesSimplifiedForm
+    ? (() => {
+      const body = parseBody(simplifiedProductSchema, req);
+      const variants = body.packages.map((item, index) => ({
+        name: item.packageSize.label,
+        quantity: item.packageSize.quantity,
+        unit: item.packageSize.unit,
+        sku: `MPX-${randomUUID().replace(/-/g, '').slice(0, 20).toUpperCase()}`,
+        price: item.price,
+        stock: item.stock,
+        isActive: true,
+        isDefault: index === 0,
+      }));
+      return {
+        sku: variants[0].sku,
+        name: body.name,
+        brand: null,
+        description: body.description,
+        categoryId: body.categoryId,
+        price: body.packages[0].price,
+        stock: body.packages[0].stock,
+        imageUrl: body.imageUrl,
+        thumbnailUrl: body.thumbnailUrl,
+        altText: body.altText || `${body.name} product image`.slice(0, 250),
+        imageSource: body.cloudinaryPublicId ? 'admin-uploaded-cloudinary' : 'admin-provided-url',
+        sourcePageUrl: body.sourcePageUrl,
+        license: body.license || (body.imageStatus === 'APPROVED' ? 'Administrator-confirmed usage rights' : 'Pending administrator image review'),
+        attribution: body.attribution,
+        cloudinaryPublicId: body.cloudinaryPublicId,
+        reviewedAt: body.reviewedAt,
+        imageStatus: body.imageStatus,
+        variants,
+      };
+    })()
+    : parseBody(legacyProductSchema, req);
   const category = await prisma.category.findUnique({ where: { id: input.categoryId } });
   if (!category) throw new HttpError(400, 'Select an existing category.', 'INVALID_CATEGORY');
   const slugBase = productSlug(input.name);

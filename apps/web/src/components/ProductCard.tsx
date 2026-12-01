@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { addCartProduct } from '../lib/cartSync';
 import { flyProductToCart } from '../lib/cartAnimation';
 import { formatSLE, useCartStore } from '../lib/store';
+import { formatVariantPackageSize } from '../lib/variantFormat';
 
 export type StoreVariant = {
   id: string;
@@ -117,13 +118,13 @@ export const ProductCard = memo(function ProductCard({ product, onNotice }: Prop
           >
             {variants.map((variant) => (
               <option key={variant.id} value={variant.id} disabled={!variant.isActive}>
-                {variant.name} · {variant.quantity} {variant.unit}
+                {formatVariantPackageSize(variant.name, variant.quantity, variant.unit)}
               </option>
             ))}
           </select>
         </label>
       ) : (
-        <p className="product-package-size">{selectedVariant.name} · {selectedVariant.quantity} {selectedVariant.unit}</p>
+        <p className="product-package-size">{formatVariantPackageSize(selectedVariant.name, selectedVariant.quantity, selectedVariant.unit)}</p>
       )}
       <div className="product-meta">
         <span className="product-price">{formatSLE(selectedVariant.price)}</span>

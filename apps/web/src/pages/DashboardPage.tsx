@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { ApiError, apiDelete, apiGet, apiPatch, apiPost, apiUpload } from '../lib/api';
 import { formatSLE, useAuthStore } from '../lib/store';
+import { formatVariantPackageSize } from '../lib/variantFormat';
 
 type Summary = {
   totalOrders: number;
@@ -41,6 +42,7 @@ type Product = {
   variants: ProductVariant[];
 };
 type VariantDraft = ProductVariant & { id?: string };
+type PackageDraft = { packageSize: string; price: string; stock: string };
 type Order = {
   id: string;
   customerName: string;
@@ -86,6 +88,22 @@ const emptyVariant = (): VariantDraft => ({
   isActive: true,
   isDefault: true,
 });
+const emptyPackage = (): PackageDraft => ({ packageSize: '', price: '', stock: '0' });
+const packageSizePattern = /^(\d{1,9}(?:\.\d{1,3})?)\s*(kg|g|litres?|liters?|ml|pieces?|packs?)$/i;
+
+function packageSizeKey(value: string) {
+  const match = value.trim().match(packageSizePattern);
+  if (!match || Number(match[1]) <= 0) return null;
+  const unit = match[2].toLowerCase();
+  const canonicalUnit = unit.startsWith('liter') || unit.startsWith('litre')
+    ? 'litre'
+    : unit === 'piece' || unit === 'pieces'
+      ? 'pieces'
+      : unit === 'pack' || unit === 'packs'
+        ? 'packs'
+        : unit;
+  return `${Number(match[1])}:${canonicalUnit}`;
+}
 
 export function DashboardPage() {
   const user = useAuthStore((state) => state.user);
@@ -99,12 +117,25 @@ export function DashboardPage() {
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([]);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [variantDrafts, setVariantDrafts] = useState<VariantDraft[]>([emptyVariant()]);
+  const [packageDrafts, setPackageDrafts] = useState<PackageDraft[]>([emptyPackage()]);
+  const [selectedImageFile, setSelectedImageFile] = useState<File | null>(null);
+  const [imagePreviewUrl, setImagePreviewUrl] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [cachedUpload, setCachedUpload] = useState<{ file: File; upload: { publicId: string; imageUrl: string; thumbnailUrl: string } } | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const productFormRef = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    if (!selectedImageFile) {
+      setImagePreviewUrl('');
+      return;
+    }
+    const previewUrl = URL.createObjectURL(selectedImageFile);
+    setImagePreviewUrl(previewUrl);
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [selectedImageFile]);
 
   const clearFieldError = (field: string) => {
     setFieldErrors((prev) => {
@@ -137,7 +168,7 @@ export function DashboardPage() {
     loadData().catch((issue: unknown) => setError(issue instanceof Error ? issue.message : 'Operations data could not be loaded.'));
   }, [initialized, loadData, user]);
 
-  async function submitProduct(event: React.FormEvent<HTMLFormElement>) {
+  async function submitEditedProduct(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
@@ -348,6 +379,149 @@ export function DashboardPage() {
     }
   }
 
+  async function submitProduct(event: React.FormEvent<HTMLFormElement>) {
+    if (editingProduct) {
+      await submitEditedProduct(event);
+      return;
+    }
+
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    setError('');
+    setNotice('');
+    setFieldErrors({});
+
+    const clientErrors: Record<string, string> = {};
+    const name = String(values.get('name') || '').trim();
+    if (name.length < 2) clientErrors.name = 'Product name must be at least 2 characters.';
+    const categoryId = String(values.get('categoryId') || '').trim();
+    if (!categoryId) clientErrors.categoryId = 'Please select a product category.';
+
+    const file = values.get('image');
+    const hasNewFile = file instanceof File && file.size > 0;
+    if (!hasNewFile && !cachedUpload) {
+      clientErrors.image = 'Choose a product image before creating the product.';
+    } else if (hasNewFile) {
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+        clientErrors.image = 'Only JPEG, PNG, and WebP images are accepted.';
+      } else if (file.size > 10 * 1024 * 1024) {
+        clientErrors.image = 'Image exceeds the 10 MB upload limit.';
+      }
+    }
+
+    const description = String(values.get('description') || '').trim();
+    if (description.length > 3000) clientErrors.description = 'Description must be 3000 characters or fewer.';
+    const sourcePageUrl = String(values.get('sourcePageUrl') || '').trim();
+    if (sourcePageUrl) {
+      try {
+        new URL(sourcePageUrl);
+      } catch {
+        clientErrors.sourcePageUrl = 'Enter a valid URL (including http:// or https://).';
+      }
+    }
+
+    const seenPackageSizes = new Set<string>();
+    packageDrafts.forEach((item, index) => {
+      const sizeKey = packageSizeKey(item.packageSize);
+      if (!sizeKey) {
+        clientErrors[`package_${index}_size`] = 'Use a size greater than zero, such as 400 g, 1 litre, or 6 pieces.';
+      } else if (seenPackageSizes.has(sizeKey)) {
+        clientErrors[`package_${index}_size`] = 'This package size is already listed.';
+      } else {
+        seenPackageSizes.add(sizeKey);
+      }
+
+      const price = Number(item.price);
+      if (!item.price || !Number.isFinite(price) || price <= 0 || price > 9999999999.99 || !/^\d+(\.\d{1,2})?$/.test(item.price)) {
+        clientErrors[`package_${index}_price`] = 'Enter a valid price greater than zero, with up to 2 decimal places.';
+      }
+      const stock = Number(item.stock);
+      if (!item.stock.trim() || !Number.isInteger(stock) || stock < 0 || stock > 100000) {
+        clientErrors[`package_${index}_stock`] = 'Stock must be a whole number from 0 to 100000.';
+      }
+    });
+
+    if (Object.keys(clientErrors).length) {
+      setFieldErrors(clientErrors);
+      setError('Please correct the highlighted fields before submitting.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      let upload = cachedUpload?.upload;
+      if (hasNewFile && (!cachedUpload || cachedUpload.file !== file)) {
+        const uploadData = new FormData();
+        uploadData.append('file', file);
+        uploadData.append('folder', 'monoprix/products');
+        try {
+          const result = await apiUpload<{ upload: NonNullable<typeof upload> }>('/admin/images/upload', uploadData);
+          upload = result.upload;
+          setCachedUpload({ file, upload: result.upload });
+        } catch (issue) {
+          if (issue instanceof ApiError) setFieldErrors({ image: issue.message });
+          throw issue;
+        }
+      }
+      if (!upload) throw new Error('The product image could not be uploaded.');
+
+      const reviewed = values.get('reviewed') === 'on';
+      await apiPost('/admin/products', {
+        name,
+        categoryId,
+        description,
+        packages: packageDrafts.map((item) => ({
+          packageSize: item.packageSize.trim(),
+          price: item.price,
+          stock: Number(item.stock),
+        })),
+        imageUrl: upload.imageUrl,
+        thumbnailUrl: upload.thumbnailUrl,
+        cloudinaryPublicId: upload.publicId,
+        altText: String(values.get('altText') || '').trim() || undefined,
+        sourcePageUrl: sourcePageUrl || undefined,
+        license: String(values.get('license') || '').trim() || undefined,
+        attribution: String(values.get('attribution') || '').trim() || undefined,
+        imageStatus: reviewed ? 'APPROVED' : 'NEEDS_REVIEW',
+        reviewedAt: reviewed ? new Date().toISOString() : undefined,
+      });
+
+      form.reset();
+      setSelectedImageFile(null);
+      setEditingProduct(null);
+      setCachedUpload(null);
+      setFieldErrors({});
+      setPackageDrafts([emptyPackage()]);
+      setNotice('Product saved successfully. Its image is visible to customers only if approved.');
+      try {
+        await loadData();
+      } catch (issue) {
+        setError(issue instanceof Error ? `Product saved, but the catalogue could not be refreshed: ${issue.message}` : 'Product saved, but the catalogue could not be refreshed.');
+      }
+    } catch (issue) {
+      if (issue instanceof ApiError) {
+        const backendFieldErrors: Record<string, string> = {};
+        issue.details?.forEach((detail) => {
+          if (!detail.path) return;
+          const packageMatch = detail.path.match(/^packages\.(\d+)\.(packageSize|price|stock)$/);
+          if (packageMatch) {
+            const field = packageMatch[2] === 'packageSize' ? 'size' : packageMatch[2];
+            backendFieldErrors[`package_${packageMatch[1]}_${field}`] = detail.message;
+          } else {
+            backendFieldErrors[detail.path] = detail.message;
+          }
+        });
+        if (Object.keys(backendFieldErrors).length) setFieldErrors(backendFieldErrors);
+        setError(issue.message);
+      } else {
+        setError(issue instanceof Error ? issue.message : 'Product could not be saved.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function changeOrderStatus(orderId: string, status: string) {
     setError('');
     try {
@@ -375,6 +549,9 @@ export function DashboardPage() {
     const form = productFormRef.current;
     if (!form) return;
     setEditingProduct(product);
+    setCachedUpload(null);
+    setSelectedImageFile(null);
+    setPackageDrafts([emptyPackage()]);
     setFieldErrors({});
     (form.elements.namedItem('name') as HTMLInputElement).value = product.name;
     (form.elements.namedItem('brand') as HTMLInputElement).value = product.brand ?? '';
@@ -391,8 +568,65 @@ export function DashboardPage() {
     if (imageInput instanceof HTMLInputElement) imageInput.required = true;
     setEditingProduct(null);
     setCachedUpload(null);
+    setSelectedImageFile(null);
     setFieldErrors({});
     setVariantDrafts([emptyVariant()]);
+    setPackageDrafts([emptyPackage()]);
+    setError('');
+    setNotice('');
+  }
+
+  function updatePackage(index: number, patch: Partial<PackageDraft>) {
+    setPackageDrafts((current) => current.map((item, itemIndex) => (
+      itemIndex === index ? { ...item, ...patch } : item
+    )));
+    setFieldErrors((current) => Object.fromEntries(
+      Object.entries(current).filter(([key]) => !key.startsWith('package_')),
+    ));
+  }
+
+  function addPackage() {
+    setPackageDrafts((current) => [...current, emptyPackage()]);
+    setFieldErrors((current) => Object.fromEntries(
+      Object.entries(current).filter(([key]) => !key.startsWith('package_')),
+    ));
+  }
+
+  function removePackage(index: number) {
+    setPackageDrafts((current) => current.filter((_, itemIndex) => itemIndex !== index));
+    setFieldErrors((current) => Object.fromEntries(
+      Object.entries(current).filter(([key]) => !key.startsWith('package_')),
+    ));
+  }
+
+  function handleCreateImageChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0] ?? null;
+    if (!file) return;
+    if (file && !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setFieldErrors((current) => ({ ...current, image: 'Only JPEG, PNG, and WebP images are accepted.' }));
+      event.currentTarget.value = '';
+      setSelectedImageFile(null);
+      setCachedUpload(null);
+      return;
+    }
+    if (file && file.size > 10 * 1024 * 1024) {
+      setFieldErrors((current) => ({ ...current, image: 'Image exceeds the 10 MB upload limit.' }));
+      event.currentTarget.value = '';
+      setSelectedImageFile(null);
+      setCachedUpload(null);
+      return;
+    }
+    setSelectedImageFile(file);
+    setCachedUpload(null);
+    clearFieldError('image');
+  }
+
+  function removeCreateImage() {
+    const imageInput = productFormRef.current?.elements.namedItem('image');
+    if (imageInput instanceof HTMLInputElement) imageInput.value = '';
+    setSelectedImageFile(null);
+    setCachedUpload(null);
+    setFieldErrors((current) => ({ ...current, image: 'Choose a product image before creating the product.' }));
   }
 
   function updateVariant(index: number, patch: Partial<VariantDraft>) {
@@ -642,7 +876,7 @@ export function DashboardPage() {
         )}
 
         {tab === 'products' && (
-          <div className="admin-two-column product-admin-layout">
+          <div className={`admin-two-column product-admin-layout ${editingProduct ? '' : 'product-admin-layout--create'}`}>
             <section className="summary-box">
               <div className="panel-heading"><h2>Catalogue management</h2><span>{products.length} items</span></div>
               <div className="table-scroll"><table><thead><tr><th>Product</th><th>Price</th><th>Stock</th><th>Image</th><th>Actions</th></tr></thead><tbody>
@@ -661,7 +895,8 @@ export function DashboardPage() {
             </section>
             <section className="summary-box">
               <h2>{editingProduct ? `Edit ${editingProduct.name}` : 'Add a product'}</h2>
-              <form ref={productFormRef} className="form-grid admin-form" onSubmit={submitProduct} noValidate>
+              <form ref={productFormRef} className={`form-grid admin-form ${editingProduct ? 'product-edit-form' : 'product-create-form'}`} onSubmit={submitProduct} noValidate>
+                {editingProduct ? <>
                 <label className={`field ${fieldErrors.name ? 'has-error' : ''}`}>
                   <span>Product name</span>
                   <input name="name" maxLength={160} onChange={() => clearFieldError('name')} aria-invalid={Boolean(fieldErrors.name)} />
@@ -771,9 +1006,111 @@ export function DashboardPage() {
                   </label>
                 </>}
                 <label className="review-check"><input name="reviewed" type="checkbox" /> I verified this image matches this item and usage rights allow publication.</label>
-                <button className="primary-btn" disabled={busy}>{busy ? 'Saving product…' : editingProduct ? 'Save product changes' : 'Upload and save product'}</button>
-                {editingProduct && <button type="button" className="ghost-btn" onClick={resetProductForm}>Cancel editing</button>}
+                <button className="primary-btn" disabled={busy}>{busy ? 'Saving product…' : 'Save product changes'}</button>
+                <button type="button" className="ghost-btn" onClick={resetProductForm}>Cancel editing</button>
                 <p className="summary-note">Images are validated by the API before being sent to Cloudinary. Unreviewed images remain hidden from customers.</p>
+                </> : <>
+                  <section className="product-create-section" aria-labelledby="product-basic-heading">
+                    <h3 id="product-basic-heading">Basic Information</h3>
+                    <label className={`field ${fieldErrors.name ? 'has-error' : ''}`}>
+                      <span>Product name</span>
+                      <input name="name" maxLength={160} onChange={() => clearFieldError('name')} aria-invalid={Boolean(fieldErrors.name)} />
+                      {fieldErrors.name && <span className="field-error" role="alert">{fieldErrors.name}</span>}
+                    </label>
+                    <label className={`field ${fieldErrors.categoryId ? 'has-error' : ''}`}>
+                      <span>Category</span>
+                      <select name="categoryId" defaultValue="" onChange={() => clearFieldError('categoryId')} aria-invalid={Boolean(fieldErrors.categoryId)}>
+                        <option value="" disabled>Select category</option>
+                        {categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+                      </select>
+                      {fieldErrors.categoryId && <span className="field-error" role="alert">{fieldErrors.categoryId}</span>}
+                    </label>
+                    <label className={`field ${fieldErrors.description ? 'has-error' : ''}`}>
+                      <span>Description <small>(optional)</small></span>
+                      <textarea name="description" rows={3} maxLength={3000} onChange={() => clearFieldError('description')} aria-invalid={Boolean(fieldErrors.description)} />
+                      {fieldErrors.description && <span className="field-error" role="alert">{fieldErrors.description}</span>}
+                    </label>
+                  </section>
+
+                  <section className="product-create-section" aria-labelledby="product-image-heading">
+                    <h3 id="product-image-heading">Product Image</h3>
+                    <label className={`field ${fieldErrors.image ? 'has-error' : ''}`}>
+                      <span>Product image <small>(JPEG, PNG or WebP; up to 10 MB)</small></span>
+                      <input id="product-image" name="image" type="file" accept="image/jpeg,image/png,image/webp" required onChange={handleCreateImageChange} aria-invalid={Boolean(fieldErrors.image)} aria-describedby="product-image-help" />
+                      <small id="product-image-help">Choose a clear image of this product. Images are reviewed before appearing in the catalogue.</small>
+                      {fieldErrors.image && <span className="field-error" role="alert">{fieldErrors.image}</span>}
+                    </label>
+                    {imagePreviewUrl && (
+                      <div className="product-image-preview">
+                        <img src={imagePreviewUrl} alt="Selected product preview" />
+                        <div>
+                          <strong>{selectedImageFile?.name}</strong>
+                          <small>{cachedUpload ? 'Uploaded securely and ready to save.' : 'Preview only; it will upload when you save.'}</small>
+                          <button type="button" className="text-button danger-text" onClick={removeCreateImage}>Remove image</button>
+                        </div>
+                      </div>
+                    )}
+                    <details className="product-image-advanced">
+                      <summary>Advanced image details (optional)</summary>
+                      <label className={`field ${fieldErrors.altText ? 'has-error' : ''}`}>
+                        <span>Image description for accessibility</span>
+                        <input name="altText" maxLength={250} onChange={() => clearFieldError('altText')} aria-invalid={Boolean(fieldErrors.altText)} />
+                        {fieldErrors.altText && <span className="field-error" role="alert">{fieldErrors.altText}</span>}
+                      </label>
+                      <label className={`field ${fieldErrors.sourcePageUrl ? 'has-error' : ''}`}>
+                        <span>Source page (if applicable)</span>
+                        <input name="sourcePageUrl" type="url" onChange={() => clearFieldError('sourcePageUrl')} aria-invalid={Boolean(fieldErrors.sourcePageUrl)} />
+                        {fieldErrors.sourcePageUrl && <span className="field-error" role="alert">{fieldErrors.sourcePageUrl}</span>}
+                      </label>
+                      <label className={`field ${fieldErrors.license ? 'has-error' : ''}`}>
+                        <span>Image license / usage rights</span>
+                        <input name="license" maxLength={500} onChange={() => clearFieldError('license')} aria-invalid={Boolean(fieldErrors.license)} />
+                        {fieldErrors.license && <span className="field-error" role="alert">{fieldErrors.license}</span>}
+                      </label>
+                      <label className={`field ${fieldErrors.attribution ? 'has-error' : ''}`}>
+                        <span>Attribution</span>
+                        <input name="attribution" maxLength={500} onChange={() => clearFieldError('attribution')} aria-invalid={Boolean(fieldErrors.attribution)} />
+                        {fieldErrors.attribution && <span className="field-error" role="alert">{fieldErrors.attribution}</span>}
+                      </label>
+                      <label className="review-check"><input name="reviewed" type="checkbox" /> I verified this image matches this item and usage rights allow publication.</label>
+                    </details>
+                  </section>
+
+                  <section className="product-create-section" aria-labelledby="product-pricing-heading">
+                    <div className="panel-heading">
+                      <h3 id="product-pricing-heading">Pricing and Inventory</h3>
+                      <button type="button" className="text-button" onClick={addPackage} disabled={packageDrafts.length >= 50}>Add another package size</button>
+                    </div>
+                    <p className="summary-note">Enter package sizes such as 400 g, 1 litre, or 6 pieces. Each package gets its own price, stock count, and SKU automatically.</p>
+                    {packageDrafts.map((item, index) => (
+                      <fieldset className="product-package-row" key={`package-${index}`}>
+                        <legend>Package {index + 1}{index === 0 ? ' · default' : ''}</legend>
+                        <label className={`field ${fieldErrors[`package_${index}_size`] ? 'has-error' : ''}`}>
+                          <span>Package size</span>
+                          <input value={item.packageSize} maxLength={100} onChange={(event) => updatePackage(index, { packageSize: event.target.value })} placeholder="400 g" aria-invalid={Boolean(fieldErrors[`package_${index}_size`])} aria-label={`Package size ${index + 1}`} />
+                          {fieldErrors[`package_${index}_size`] && <span className="field-error" role="alert">{fieldErrors[`package_${index}_size`]}</span>}
+                        </label>
+                        <label className={`field ${fieldErrors[`package_${index}_price`] ? 'has-error' : ''}`}>
+                          <span>Price · SLE</span>
+                          <input type="number" min="0.01" max="9999999999.99" step="0.01" value={item.price} onChange={(event) => updatePackage(index, { price: event.target.value })} placeholder="0.00" aria-invalid={Boolean(fieldErrors[`package_${index}_price`])} aria-label={`Price for package ${index + 1}`} />
+                          {fieldErrors[`package_${index}_price`] && <span className="field-error" role="alert">{fieldErrors[`package_${index}_price`]}</span>}
+                        </label>
+                        <label className={`field ${fieldErrors[`package_${index}_stock`] ? 'has-error' : ''}`}>
+                          <span>Stock</span>
+                          <input type="number" min="0" max="100000" step="1" value={item.stock} onChange={(event) => updatePackage(index, { stock: event.target.value })} aria-invalid={Boolean(fieldErrors[`package_${index}_stock`])} aria-label={`Stock for package ${index + 1}`} />
+                          {fieldErrors[`package_${index}_stock`] && <span className="field-error" role="alert">{fieldErrors[`package_${index}_stock`]}</span>}
+                        </label>
+                        {packageDrafts.length > 1 && <button type="button" className="text-button danger-text" onClick={() => removePackage(index)}>Remove package</button>}
+                      </fieldset>
+                    ))}
+                  </section>
+
+                  <div className="product-form-actions">
+                    <button className="primary-btn" disabled={busy}>{busy ? 'Uploading and saving…' : 'Save Product'}</button>
+                    <button type="button" className="ghost-btn" disabled={busy} onClick={resetProductForm}>Cancel</button>
+                  </div>
+                  <p className="summary-note">SKUs are generated automatically. New images remain hidden from customers until explicitly approved.</p>
+                </>}
               </form>
             </section>
           </div>
@@ -807,14 +1144,14 @@ export function DashboardPage() {
               <h2>Current inventory</h2>
               <div className="table-scroll"><table><thead><tr><th>SKU</th><th>Product / package</th><th>Category</th><th>Units</th></tr></thead><tbody>
                 {products.filter((product) => product.isActive).flatMap((product) => product.variants.filter((variant) => variant.isActive).map((variant) => (
-                  <tr key={variant.id ?? variant.sku}><td>{variant.sku}</td><td>{product.name} · {variant.name} ({variant.quantity} {variant.unit})</td><td>{product.category.name}</td><td>{variant.stock}</td></tr>
+                  <tr key={variant.id ?? variant.sku}><td>{variant.sku}</td><td>{product.name} · {formatVariantPackageSize(variant.name, variant.quantity, variant.unit)}</td><td>{product.category.name}</td><td>{variant.stock}</td></tr>
                 )))}
               </tbody></table></div>
             </section>
             <section className="summary-box">
               <h2>Record a stock adjustment</h2>
               <form className="form-grid admin-form" onSubmit={adjustInventory}>
-                <label className="field"><span>Package size</span><select name="variantId" required defaultValue=""><option value="" disabled>Select product package</option>{products.filter((product) => product.isActive).flatMap((product) => product.variants.filter((variant) => variant.isActive).map((variant) => <option key={variant.id ?? variant.sku} value={variant.id}>{product.name} · {variant.name} · {variant.stock} in stock</option>))}</select></label>
+                <label className="field"><span>Package size</span><select name="variantId" required defaultValue=""><option value="" disabled>Select product package</option>{products.filter((product) => product.isActive).flatMap((product) => product.variants.filter((variant) => variant.isActive).map((variant) => <option key={variant.id ?? variant.sku} value={variant.id}>{product.name} · {formatVariantPackageSize(variant.name, variant.quantity, variant.unit)} · {variant.stock} in stock</option>))}</select></label>
                 <label className="field"><span>Quantity change</span><input name="quantity" type="number" step="1" required placeholder="Use a negative number to reduce" /></label>
                 <label className="field"><span>Reason</span><textarea name="reason" minLength={3} maxLength={300} required /></label>
                 <button className="primary-btn">Save audited adjustment</button>

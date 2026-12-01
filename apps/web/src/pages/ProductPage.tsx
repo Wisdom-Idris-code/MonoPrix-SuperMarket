@@ -6,6 +6,7 @@ import { addCartProduct } from '../lib/cartSync';
 import { flyProductToCart } from '../lib/cartAnimation';
 import { apiGet } from '../lib/api';
 import { formatSLE, useCartStore } from '../lib/store';
+import { formatVariantPackageSize } from '../lib/variantFormat';
 
 type ProductDetail = {
   id: string;
@@ -161,13 +162,13 @@ export function ProductPage() {
                     >
                       {variants.map((variant) => (
                         <option key={variant.id} value={variant.id} disabled={!variant.isActive}>
-                          {variant.name} · {variant.quantity} {variant.unit} — {formatSLE(variant.price)}
+                          {formatVariantPackageSize(variant.name, variant.quantity, variant.unit)} — {formatSLE(variant.price)}
                         </option>
                       ))}
                     </select>
                   </label>
                 )}
-                {variants.length === 1 && <p className="cart-variant-copy">{selectedVariant?.name} · {selectedVariant?.quantity} {selectedVariant?.unit}</p>}
+                {variants.length === 1 && selectedVariant && <p className="cart-variant-copy">{formatVariantPackageSize(selectedVariant.name, selectedVariant.quantity, selectedVariant.unit)}</p>}
                 <p className={selectedVariant?.stock ? 'stock-copy' : 'stock-copy out-of-stock'}>
                   {selectedVariant?.stock ? `${selectedVariant.stock} in stock` : 'Currently unavailable'}
                 </p>

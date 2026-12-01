@@ -616,6 +616,114 @@ test('staff can create and edit products but cannot archive; administrators can 
   assert.equal(archived, true);
 });
 
+test('staff can create products with generated SKUs and one or more package sizes', async () => {
+  const staffUser = { ...testUser, role: 'STAFF', isActive: true };
+  const category = { id: 'category-simple-create', name: 'Pantry', slug: 'pantry' };
+  const createdProducts: Array<Record<string, unknown>> = [];
+  const inventoryMovements: Array<Record<string, unknown>> = [];
+  stub(prisma.user, 'findUnique', async () => staffUser);
+  stub(prisma.category, 'findUnique', async () => category);
+  stub(prisma.product, 'create', async (argument) => {
+    const data = (argument as { data: Record<string, unknown> }).data;
+    createdProducts.push(data);
+    const variants = (data.variants as { create: Array<Record<string, unknown>> }).create;
+    return { ...data, id: `simple-product-${createdProducts.length}`, variants: variants.map((variant, index) => ({ id: `simple-variant-${index}`, ...variant })) };
+  });
+  stub(prisma.inventoryMovement, 'create', async (argument) => {
+    inventoryMovements.push(argument as Record<string, unknown>);
+    return {};
+  });
+  stub(prisma.auditLog, 'create', async () => ({}));
+  stub(prisma, '$transaction', async (callback) => (
+    (callback as (transaction: typeof prisma) => Promise<unknown>)(prisma)
+  ));
+
+  const headers = { 'Content-Type': 'application/json', Cookie: cookieFor('STAFF') };
+  const createProduct = (name: string, packages: Array<{ packageSize: string; price: string; stock: number }>) => fetch(`${baseUrl}/admin/products`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      name,
+      categoryId: category.id,
+      imageUrl: 'https://images.example.test/simple-product.jpg',
+      packages,
+    }),
+  });
+
+  const singlePackage = await createProduct('Single Rice', [{ packageSize: '400 g', price: '8.50', stock: 3 }]);
+  assert.equal(singlePackage.status, 201);
+  const singleData = createdProducts[0];
+  const singleVariants = (singleData.variants as { create: Array<Record<string, unknown>> }).create;
+  assert.match(String(singleData.sku), /^MPX-[A-F0-9]{20}$/);
+  assert.equal(singleVariants.length, 1);
+  assert.equal(singleVariants[0].name, '400g');
+  assert.equal((singleVariants[0].quantity as { toString(): string }).toString(), '400');
+  assert.equal(singleVariants[0].unit, 'g');
+  assert.equal(singleVariants[0].sku, singleData.sku);
+  assert.equal(singleVariants[0].isDefault, true);
+  assert.equal(singleData.description, '');
+  assert.equal(singleData.altText, 'Single Rice product image');
+  assert.equal(singleData.imageStatus, 'NEEDS_REVIEW');
+
+  const multiPackage = await createProduct('Packaged Beans', [
+    { packageSize: '1 litre', price: '10', stock: 0 },
+    { packageSize: '6 pieces', price: '25.99', stock: 7 },
+  ]);
+  assert.equal(multiPackage.status, 201);
+  const multiData = createdProducts[1];
+  const multiVariants = (multiData.variants as { create: Array<Record<string, unknown>> }).create;
+  assert.equal(multiVariants.length, 2);
+  assert.equal(multiVariants[0].name, '1 litre');
+  assert.equal(multiVariants[0].unit, 'litre');
+  assert.equal(multiVariants[0].isDefault, true);
+  assert.equal(multiVariants[1].name, '6 pieces');
+  assert.equal(multiVariants[1].unit, 'pieces');
+  assert.equal(multiVariants[1].isDefault, false);
+  assert.notEqual(multiVariants[0].sku, multiVariants[1].sku);
+  assert.notEqual(singleData.sku, multiData.sku);
+  assert.equal(inventoryMovements.length, 2);
+  assert.equal((inventoryMovements[1].data as { quantity: number }).quantity, 7);
+});
+
+test('simplified product creation rejects duplicate package sizes and invalid price or stock', async () => {
+  const staffUser = { ...testUser, role: 'STAFF', isActive: true };
+  const category = { id: 'category-simple-validation', name: 'Pantry', slug: 'pantry' };
+  let createCount = 0;
+  stub(prisma.user, 'findUnique', async () => staffUser);
+  stub(prisma.category, 'findUnique', async () => category);
+  stub(prisma.product, 'create', async () => { createCount += 1; return {}; });
+  stub(prisma, '$transaction', async (callback) => (
+    (callback as (transaction: typeof prisma) => Promise<unknown>)(prisma)
+  ));
+
+  const headers = { 'Content-Type': 'application/json', Cookie: cookieFor('STAFF') };
+  const post = (packages: Array<{ packageSize: string; price: string; stock: unknown }>) => fetch(`${baseUrl}/admin/products`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      name: 'Validation Product',
+      categoryId: category.id,
+      imageUrl: 'https://images.example.test/validation-product.jpg',
+      packages,
+    }),
+  });
+  const duplicate = await post([
+    { packageSize: '400 g', price: '8.50', stock: 3 },
+    { packageSize: '400g', price: '9.00', stock: 2 },
+  ]);
+  assert.equal(duplicate.status, 400);
+  const equivalentSize = await post([
+    { packageSize: '1 kg', price: '8.50', stock: 3 },
+    { packageSize: '1.0 kg', price: '9.00', stock: 2 },
+  ]);
+  assert.equal(equivalentSize.status, 400);
+  const invalid = await post([{ packageSize: '400 g', price: '0', stock: 100001 }]);
+  assert.equal(invalid.status, 400);
+  const zeroSize = await post([{ packageSize: '0 g', price: '8.50', stock: 3 }]);
+  assert.equal(zeroSize.status, 400);
+  assert.equal(createCount, 0);
+});
+
 test('staff cannot manage categories, user roles, audit logs, or cancel orders', async () => {
   const staffUser = { ...testUser, role: 'STAFF', isActive: true };
   stub(prisma.user, 'findUnique', async () => staffUser);

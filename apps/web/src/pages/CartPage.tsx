@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { removeCartProduct, updateCartProductQuantity } from '../lib/cartSync';
 import { useCartStore, formatSLE } from '../lib/store';
+import { formatVariantPackageSize } from '../lib/variantFormat';
 
 export function CartPage() {
   const items = useCartStore((state) => state.items);
@@ -57,7 +58,9 @@ export function CartPage() {
                 />
                 <div className="cart-item-detail">
                   <Link to={`/products/${item.slug}`} className="product-name">{item.name}</Link>
-                  <div className="cart-variant-copy">{item.variantName} · {item.variantQuantity} {item.variantUnit}</div>
+                  <div className="cart-variant-copy">{item.variantName && item.variantQuantity && item.variantUnit
+                    ? formatVariantPackageSize(item.variantName, item.variantQuantity, item.variantUnit)
+                    : item.variantName ?? 'Standard'}</div>
                   <div className="stock-copy">{formatSLE(item.price)} · {item.stock} available</div>
                   <div className="quantity-picker compact-picker">
                     <button aria-label={`Decrease ${item.name}`} disabled={item.quantity <= 1} onClick={() => changeQuantity(item.id, item.quantity - 1)}>−</button>
