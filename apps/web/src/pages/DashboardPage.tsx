@@ -876,8 +876,8 @@ export function DashboardPage() {
         )}
 
         {tab === 'products' && (
-          <div className="admin-two-column product-admin-layout">
-            <section className="summary-box product-catalogue-panel">
+          <div className={`admin-two-column product-admin-layout ${editingProduct ? '' : 'product-admin-layout--create'}`}>
+            <section className="summary-box">
               <div className="panel-heading"><h2>Catalogue management</h2><span>{products.length} items</span></div>
               <div className="table-scroll"><table><thead><tr><th>Product</th><th>Price</th><th>Stock</th><th>Image</th><th>Actions</th></tr></thead><tbody>
                 {products.map((product) => <tr key={product.id}>
@@ -893,7 +893,7 @@ export function DashboardPage() {
                 </tr>)}
               </tbody></table></div>
             </section>
-            <section className="summary-box product-form-panel">
+            <section className="summary-box">
               <h2>{editingProduct ? `Edit ${editingProduct.name}` : 'Add a product'}</h2>
               <form ref={productFormRef} className={`form-grid admin-form ${editingProduct ? 'product-edit-form' : 'product-create-form'}`} onSubmit={submitProduct} noValidate>
                 {editingProduct ? <>

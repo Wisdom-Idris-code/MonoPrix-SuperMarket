@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { ArrowRight } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { ProductCard, type StoreProduct } from '../components/ProductCard';
 import { apiGet } from '../lib/api';
@@ -129,6 +130,26 @@ export function CatalogPage() {
             {categoryError && <p className="field-error" role="status">{categoryError}</p>}
           </aside>
           <section className="catalog-results" aria-live="polite">
+            <article className="catalog-promo">
+              <img
+                className="catalog-promo-image"
+                src="https://res.cloudinary.com/ktez00jf/image/upload/v1795885451/Screenshot_2026-11-28_144722.png"
+                alt=""
+                aria-hidden="true"
+                width="1287"
+                height="720"
+                loading="lazy"
+                decoding="async"
+              />
+              <div className="catalog-promo-copy">
+                <p className="catalog-promo-eyebrow">YOUR EVERYDAY SHOP</p>
+                <h2>Make room for something fresh.</h2>
+                <p>Discover fresh picks and everyday essentials for your next basket.</p>
+                <Link to="/catalog?category=fresh-produce" className="catalog-promo-link">
+                  Shop fresh produce <ArrowRight size={17} aria-hidden="true" />
+                </Link>
+              </div>
+            </article>
             {!loading && !error && (
               <p className="catalog-count">
                 {total === 0
