@@ -330,9 +330,10 @@ td select { max-width: 170px; padding: 7px; border: 1px solid #e0dbd4; border-ra
 .product-image-preview > div { display: grid; gap: 5px; min-width: 0; }
 .product-image-preview strong, .product-image-preview small { overflow-wrap: anywhere; }
 .product-image-preview small { color: #77716a; font-size: .75rem; }
-.product-package-row { display: grid; grid-template-columns: minmax(180px,1.4fr) repeat(2,minmax(120px,1fr)) auto; align-items: end; gap: 12px; min-width: 0; margin: 0; padding: 14px; border: 1px solid #e8e4de; border-radius: 10px; background: #fcfbf9; }
+.product-package-row { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,80px),1fr)); align-items: end; gap: 12px; min-width: 0; margin: 0; padding: 14px; border: 1px solid #e8e4de; border-radius: 10px; background: #fcfbf9; }
 .product-package-row legend { padding: 0 6px; color: #625e58; font-size: .78rem; font-weight: 700; }
 .product-package-row .field { min-width: 0; }
+.product-package-row .field input { width: 100%; min-width: 0; box-sizing: border-box; }
 .product-package-row > .text-button { align-self: center; white-space: nowrap; }
 .product-form-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .product-form-actions .primary-btn, .product-form-actions .ghost-btn { min-width: 150px; }
