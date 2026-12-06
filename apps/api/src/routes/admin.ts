@@ -704,7 +704,9 @@ router.post('/orders/:id/refund-authorizations', requirePermission('refunds:auth
     include: { payment: true },
   });
   if (!order) throw new HttpError(404, 'Order not found.', 'ORDER_NOT_FOUND');
-  if (order.paymentStatus !== 'PAID' || !order.payment || order.payment.status !== 'PAID') {
+  // REFUND_REQUIRED is set when a provider payment completes for an order that was cancelled.
+  const paymentReceived = order.paymentStatus === 'PAID' || order.paymentStatus === 'REFUND_REQUIRED';
+  if (!paymentReceived || !order.payment || order.payment.status !== 'PAID') {
     throw new HttpError(409, 'Only paid orders can be authorized for a refund.', 'REFUND_NOT_AVAILABLE');
   }
 

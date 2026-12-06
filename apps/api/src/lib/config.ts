@@ -5,7 +5,15 @@ const configSchema = z.object({
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters long.'),
   PORT: z.coerce.number().int().positive().default(4000),
   CLIENT_URL: z.string().url().default('http://localhost:5173'),
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  // Required: production-only guards (live Monime tokens, secure cookies, mock-payment blocking)
+  // depend on this value, so it must be set explicitly rather than defaulted.
+  NODE_ENV: z.enum(['development', 'test', 'production'], {
+    error: 'NODE_ENV must be set to development, test, or production.',
+  }),
+  // Number of reverse proxies between the client and this API (for example 2 for a Vercel
+  // rewrite in front of a Render service). Required in production so client IPs are keyed
+  // correctly for rate limiting. Use 0 when the API is reached directly.
+  TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(5).optional(),
   AUTH_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
   ALLOW_DEMO_SEED: z.enum(['true', 'false']).default('false'),
   DEMO_SEED_PASSWORD: z.string().min(12).optional(),
@@ -27,4 +35,22 @@ const configSchema = z.object({
   ENABLE_MOCK_PAYMENTS: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
 });
 
-export const config = configSchema.parse(process.env);
+export const config = configSchema
+  .superRefine((value, context) => {
+    if (value.NODE_ENV !== 'production') return;
+    if (value.TRUST_PROXY_HOPS === undefined) {
+      context.addIssue({
+        code: 'custom',
+        path: ['TRUST_PROXY_HOPS'],
+        message: 'TRUST_PROXY_HOPS must be set in production (number of proxies in front of the API; 0 if none).',
+      });
+    }
+    if (value.ENABLE_MOCK_PAYMENTS) {
+      context.addIssue({
+        code: 'custom',
+        path: ['ENABLE_MOCK_PAYMENTS'],
+        message: 'ENABLE_MOCK_PAYMENTS cannot be true when NODE_ENV is production.',
+      });
+    }
+  })
+  .parse(process.env);

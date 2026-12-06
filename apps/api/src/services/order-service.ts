@@ -210,6 +210,17 @@ export async function updateOrderStatus(orderId: string, status: string, actorId
       throw new HttpError(409, 'Wait for the hosted checkout to be cancelled or expire before cancelling this order.', 'PAYMENT_SESSION_PENDING');
     }
 
+    // Claim the transition before any side effects. The conditional write only succeeds for
+    // the first transaction that sees this status, so two concurrent cancellations cannot both
+    // restore stock. A concurrent writer blocks on the row lock and then matches zero rows.
+    const claimed = await transaction.order.updateMany({
+      where: { id: orderId, status: current.status },
+      data: { status },
+    });
+    if (claimed.count !== 1) {
+      throw new HttpError(409, 'This order was changed by another update. Reload and try again.', 'ORDER_STATUS_CONFLICT');
+    }
+
     if (status === 'CANCELLED') {
       for (const item of current.items) {
         if (item.variantId) {

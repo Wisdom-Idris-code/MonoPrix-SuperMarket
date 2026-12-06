@@ -12,8 +12,9 @@ Monoprix Online is a demonstration e-commerce platform for supermarket shopping 
 ## Quick start
 
 1. npm install
-2. npm run build
-3. npm run dev
+2. Copy `apps/api/.env.example` to `apps/api/.env` and fill in `DATABASE_URL`, `DIRECT_URL`, and `JWT_SECRET`. `NODE_ENV` must be set; the API will not start without it.
+3. npm run build
+4. npm run dev
 
 The web app runs on http://localhost:5173, the API runs on http://localhost:4000.
 
@@ -53,6 +54,13 @@ The checkout-session database migration is committed but not applied automatical
 See [PRODUCTION-READINESS.md](./PRODUCTION-READINESS.md) for implemented safeguards, executed checks, and outstanding blockers. API tests and builds are local checks; they do not prove live Supabase connectivity, migrations, Cloudinary uploads, or browser workflows.
 
 Database integration and browser tests require dedicated `TEST_DATABASE_URL` and `TEST_DIRECT_URL` values targeting an isolated `marketplace_test` schema. Set them in `apps/api/.env`, along with an isolated staff account (`E2E_STAFF_EMAIL` and `E2E_STAFF_PASSWORD`). The explicit test-migration command requires `CONFIRM_TEST_MIGRATION=true`; review and approve the target before running it. It is not safe to substitute production URLs.
+
+## Deployment settings
+
+- `NODE_ENV` must be set explicitly. The API refuses to start without it, because production guards depend on it.
+- `TRUST_PROXY_HOPS` is required when `NODE_ENV=production`. Set it to the number of reverse proxies in front of the API (for example `2` for a Vercel rewrite in front of Render). Rate limits are keyed on client IP, so a wrong value either shares one bucket across all users or lets clients bypass the limits.
+- `ENABLE_MOCK_PAYMENTS` must not be `true` in production; the API refuses to start if it is.
+- Monime webhooks are authenticated by signature and are exempt from the shared API rate limit.
 
 ## Notes
 

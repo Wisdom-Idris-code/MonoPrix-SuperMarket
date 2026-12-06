@@ -16,6 +16,10 @@ import contactRouter from './routes/contact.js';
 
 const app = express();
 
+// Must be set before any rate limiter reads req.ip. Without it, every client behind a
+// reverse proxy shares the proxy's address and therefore one rate-limit bucket.
+app.set('trust proxy', config.TRUST_PROXY_HOPS ?? 0);
+
 app.disable('x-powered-by');
 app.use(helmet());
 const clientUrlParsed = new URL(config.CLIENT_URL);
@@ -40,11 +44,16 @@ app.use(cors({
   credentials: true,
   methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
 }));
+// Monime webhooks are authenticated by HMAC signature, not by client IP. Counting them
+// against the shared API budget would let a traffic spike at the provider throttle payment
+// confirmations, so they are exempt here.
+const rateLimitExemptPaths = new Set(['/api/v1/payments/webhooks/monime']);
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 300,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
+  skip: (req) => rateLimitExemptPaths.has(req.originalUrl.split('?')[0] ?? ''),
 });
 const stateChangeOriginGuard = (req: express.Request, _res: express.Response, next: express.NextFunction) => {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
@@ -60,7 +69,6 @@ const stateChangeOriginGuard = (req: express.Request, _res: express.Response, ne
 
 app.post(
   ['/webhooks/monime', '/api/v1/payments/webhooks/monime'],
-  apiLimiter,
   express.raw({ type: 'application/json', limit: '1mb' }),
   monimeWebhookHandler,
 );

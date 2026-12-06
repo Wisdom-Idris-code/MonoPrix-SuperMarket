@@ -970,6 +970,56 @@ test('Monime completed webhook rejects reference mismatches without updating pay
   await assertMonimeSessionMismatchRejected({ reference: 'MONIME-wrong-ref' }, 'wke-wrong-reference');
 });
 
+test('Monime completed webhook for a cancelled order records the payment and flags it for refund', async () => {
+  let paymentStatus = '';
+  let orderUpdateData: Record<string, unknown> | undefined;
+  let confirmed = false;
+  stub(prisma.payment, 'findFirst', async () => ({
+    id: 'payment-monime-1',
+    orderId: 'order-monime-1',
+    provider: 'monime',
+    providerSessionId: 'chk-test-1',
+    transactionRef: 'MONIME-test-ref',
+    amount: { toString: () => '20251.00' },
+    currency: 'SLE',
+    status: 'FAILED',
+    order: {
+      id: 'order-monime-1',
+      userId: testUser.id,
+      status: 'CANCELLED',
+      total: { toString: () => '20251.00' },
+    },
+  }));
+  stubMonimeSession('completed');
+  stub(prisma.paymentEvent, 'create', async () => ({}));
+  stub(prisma.payment, 'updateMany', async (argument) => {
+    paymentStatus = (argument as { data: { status: string } }).data.status;
+    return { count: 1 };
+  });
+  stub(prisma.order, 'updateMany', async (argument) => {
+    orderUpdateData = (argument as { data: Record<string, unknown> }).data;
+    return { count: 1 };
+  });
+  stub(prisma.order, 'update', async () => { confirmed = true; return {}; });
+  stub(prisma.auditLog, 'create', async () => ({}));
+  stub(prisma.notification, 'create', async () => ({}));
+  stub(prisma, '$transaction', async (callback) => (
+    (callback as (transaction: typeof prisma) => Promise<unknown>)(prisma)
+  ));
+  const rawBody = monimeWebhookBody('checkout_session.completed', 'completed', 'wke-paid-after-cancel');
+  const response = await fetch(`${baseUrl}/payments/webhooks/monime`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'monime-signature': monimeSignature(rawBody) },
+    body: rawBody,
+  });
+  // Returning 200 acknowledges the event so the provider stops retrying it.
+  assert.equal(response.status, 200);
+  assert.equal((await response.json() as { data: { refundRequired: boolean } }).data.refundRequired, true);
+  assert.equal(paymentStatus, 'PAID');
+  assert.deepEqual(orderUpdateData, { paymentStatus: 'REFUND_REQUIRED' });
+  assert.equal(confirmed, false);
+});
+
 test('Monime cancelled checkout marks payment failed and leaves order unconfirmed', async () => {
   let paymentStatus = '';
   let orderPaymentStatus: unknown;
@@ -1154,6 +1204,11 @@ test('order cancellation follows valid transitions and records stock restoration
     movement = argument as Record<string, unknown>;
     return {};
   });
+  let claimWhere: Record<string, unknown> | undefined;
+  stub(prisma.order, 'updateMany', async (argument) => {
+    claimWhere = (argument as { where: Record<string, unknown> }).where;
+    return { count: 1 };
+  });
   stub(prisma.order, 'update', async (argument) => {
     orderUpdate = argument as Record<string, unknown>;
     const data = (argument as { data: { status: string } }).data;
@@ -1175,10 +1230,40 @@ test('order cancellation follows valid transitions and records stock restoration
   const order = await updateOrderStatus('order-test-1', 'CANCELLED', 'staff-test-1');
   assert.equal(order.status, 'CANCELLED');
   assert.equal(newStatus, 'CANCELLED');
+  assert.deepEqual(claimWhere, { id: 'order-test-1', status: 'PENDING' });
   assert.equal(orderUpdate?.include, undefined);
   assert.equal('user' in order, false);
   assert.equal((stockRestored?.data as { stock: { increment: number } }).stock.increment, 2);
   assert.equal((movement?.data as { type: string }).type, 'ORDER_CANCELLATION');
+});
+
+test('a cancellation that loses the status race restores no stock and writes nothing', async () => {
+  let stockRestored = false;
+  let movementCreated = false;
+  let auditCreated = false;
+  stub(prisma.order, 'findUnique', async () => ({
+    id: 'order-test-1',
+    status: 'PENDING',
+    paymentStatus: 'PENDING',
+    paymentMethod: 'CASH_ON_DELIVERY',
+    items: [{ productId: 'product-test-1', variantId: 'variant-test-1', quantity: 2 }],
+  }));
+  // Another transaction cancelled the order first, so the conditional claim matches no rows.
+  stub(prisma.order, 'updateMany', async () => ({ count: 0 }));
+  stub(prisma.productVariant, 'update', async () => { stockRestored = true; return {}; });
+  stub(prisma.product, 'update', async () => { stockRestored = true; return {}; });
+  stub(prisma.inventoryMovement, 'create', async () => { movementCreated = true; return {}; });
+  stub(prisma.auditLog, 'create', async () => { auditCreated = true; return {}; });
+  stub(prisma, '$transaction', async (callback) => (
+    (callback as (transaction: typeof prisma) => Promise<unknown>)(prisma)
+  ));
+  await assert.rejects(
+    updateOrderStatus('order-test-1', 'CANCELLED', 'staff-test-1'),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'ORDER_STATUS_CONFLICT',
+  );
+  assert.equal(stockRestored, false);
+  assert.equal(movementCreated, false);
+  assert.equal(auditCreated, false);
 });
 
 test('unpaid Monime orders cannot be confirmed', async () => {
@@ -1207,6 +1292,7 @@ test('failed Monime orders can be cancelled and audited without refund authoriza
     paymentMethod: 'MONIME',
     items: [],
   }));
+  stub(prisma.order, 'updateMany', async () => ({ count: 1 }));
   stub(prisma.order, 'update', async (argument) => {
     updatedStatus = (argument as { data: { status: string } }).data.status;
     return { id: 'order-test-1', status: updatedStatus, userId: testUser.id, email: null };
@@ -1219,6 +1305,32 @@ test('failed Monime orders can be cancelled and audited without refund authoriza
   const order = await updateOrderStatus('order-test-1', 'CANCELLED', 'staff-test-1');
   assert.equal(order.status, 'CANCELLED');
   assert.equal(updatedStatus, 'CANCELLED');
+});
+
+test('administrators can authorize a refund for an order flagged after a cancelled-order payment', async () => {
+  let authorizedEvent: Record<string, unknown> | undefined;
+  stub(prisma.user, 'findUnique', async () => ({ ...testUser, role: 'ADMIN', isActive: true }));
+  stub(prisma.order, 'findUnique', async () => ({
+    id: 'order-test-1',
+    paymentStatus: 'REFUND_REQUIRED',
+    payment: { id: 'payment-test-1', provider: 'monime', status: 'PAID' },
+  }));
+  stub(prisma.paymentEvent, 'create', async (argument) => {
+    authorizedEvent = argument as Record<string, unknown>;
+    return {};
+  });
+  stub(prisma.auditLog, 'create', async () => ({}));
+  stub(prisma, '$transaction', async (callback) => (
+    (callback as (transaction: typeof prisma) => Promise<unknown>)(prisma)
+  ));
+  const response = await fetch(`${baseUrl}/admin/orders/order-test-1/refund-authorizations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookieFor('ADMIN') },
+    body: JSON.stringify({ reason: 'Paid after the order was cancelled' }),
+  });
+  assert.equal(response.status, 201);
+  assert.equal((authorizedEvent?.data as { eventType: string }).eventType, 'REFUND_AUTHORIZED');
+  assert.equal((await response.json() as { data: { processed: boolean } }).data.processed, false);
 });
 
 test('product creation validates required fields and returns field-level details', async () => {
