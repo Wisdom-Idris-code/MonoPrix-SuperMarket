@@ -94,6 +94,7 @@ export const monimeWebhookHandler = asyncHandler(async (req, res) => {
   }
 
   let duplicate = false;
+  let refundRequired = false;
   try {
     await prisma.$transaction(async (transaction) => {
       await transaction.paymentEvent.create({
@@ -106,10 +107,35 @@ export const monimeWebhookHandler = asyncHandler(async (req, res) => {
         },
       });
 
-      if (finalStatus === 'PAID') {
-        if (payment.order.status === 'CANCELLED') {
-          throw new HttpError(409, 'A cancelled order cannot be marked paid.', 'ORDER_CANCELLED');
-        }
+      if (finalStatus === 'PAID' && payment.order.status === 'CANCELLED') {
+        // The provider has taken money for an order that was cancelled in the meantime. Throwing
+        // here would roll back the event record and make the provider retry forever, so record the
+        // payment as received and flag the order for refund review instead.
+        refundRequired = true;
+        await transaction.payment.updateMany({
+          where: { id: payment.id, providerSessionId: session.id, status: { in: ['PENDING', 'FAILED'] } },
+          data: { status: 'PAID' },
+        });
+        await transaction.order.updateMany({
+          where: { id: payment.orderId, status: 'CANCELLED' },
+          data: { paymentStatus: 'REFUND_REQUIRED' },
+        });
+        await transaction.auditLog.create({
+          data: {
+            action: 'PAYMENT_RECEIVED_FOR_CANCELLED_ORDER',
+            entity: 'Order',
+            details: `${payment.orderId}: Monime session ${session.id} completed after the order was cancelled; refund review required.`,
+          },
+        });
+        await transaction.notification.create({
+          data: {
+            userId: payment.order.userId,
+            orderId: payment.orderId,
+            type: 'PAYMENT_STATUS',
+            message: `We received a payment for cancelled order ${payment.orderId}. Our team will review it for a refund.`,
+          },
+        });
+      } else if (finalStatus === 'PAID') {
         const updated = await transaction.payment.updateMany({
           where: { id: payment.id, providerSessionId: session.id, status: { in: ['PENDING', 'FAILED'] } },
           data: { status: 'PAID' },
@@ -156,7 +182,7 @@ export const monimeWebhookHandler = asyncHandler(async (req, res) => {
     if (error instanceof Error && 'code' in error && error.code === 'P2002') duplicate = true;
     else throw error;
   }
-  res.json({ data: { accepted: true, duplicate } });
+  res.json({ data: { accepted: true, duplicate, ...(refundRequired ? { refundRequired: true } : {}) } });
 });
 
 router.post('/webhooks/mock', asyncHandler(async (req, res) => {
