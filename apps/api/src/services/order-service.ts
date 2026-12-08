@@ -3,7 +3,8 @@ import { config } from '../lib/config.js';
 import { DEFAULT_DELIVERY_FEE } from '../lib/currency.js';
 import { prisma } from '../lib/db.js';
 import { HttpError } from '../lib/errors.js';
-import { emailProvider } from './notifications.js';
+import { syncProductFromDefaultVariant } from '../lib/stock.js';
+import { sendEmailInBackground } from './notifications.js';
 
 const DELIVERY_FEE = new Prisma.Decimal(DEFAULT_DELIVERY_FEE);
 export type CreateOrderInput = {
@@ -17,160 +18,173 @@ export type CreateOrderInput = {
   idempotencyKey: string;
 };
 
-export async function createOrder(userId: string, input: CreateOrderInput) {
-  const existing = await prisma.order.findFirst({
-    where: { userId, idempotencyKey: input.idempotencyKey },
+function isUniqueViolation(error: unknown) {
+  return error instanceof Error && 'code' in error && error.code === 'P2002';
+}
+
+function findOrderByIdempotencyKey(userId: string, idempotencyKey: string) {
+  return prisma.order.findFirst({
+    where: { userId, idempotencyKey },
     include: { items: true, payment: true, delivery: true },
   });
+}
+
+export async function createOrder(userId: string, input: CreateOrderInput) {
+  const existing = await findOrderByIdempotencyKey(userId, input.idempotencyKey);
   if (existing) return existing;
 
-  const order = await prisma.$transaction(async (transaction) => {
-    const cart = await transaction.cart.findUnique({
-      where: { userId },
-      include: { items: { include: { product: true, variant: true } } },
-    });
-    if (!cart?.items.length) throw new HttpError(400, 'Your cart is empty.', 'EMPTY_CART');
-
-    const orderItems: Array<{
-      productId: string;
-      variantId: string;
-      productName: string;
-      variantName: string;
-      variantQuantity: Prisma.Decimal;
-      variantUnit: string;
-      variantSku: string;
-      unitPrice: Prisma.Decimal;
-      quantity: number;
-      totalPrice: Prisma.Decimal;
-    }> = [];
-    let subtotal = new Prisma.Decimal(0);
-
-    for (const item of cart.items) {
-      if (!item.product.isActive) {
-        throw new HttpError(409, `${item.product.name} is no longer available.`, 'PRODUCT_UNAVAILABLE');
-      }
-      if (!item.variant.isActive) {
-        throw new HttpError(409, `${item.product.name} (${item.variant.name}) is no longer available.`, 'VARIANT_UNAVAILABLE');
-      }
-      if (item.quantity > item.variant.stock) {
-        throw new HttpError(409, `Only ${item.variant.stock} ${item.product.name} (${item.variant.name}) available.`, 'INSUFFICIENT_STOCK');
-      }
-      const unitPrice = new Prisma.Decimal(item.variant.price);
-      const itemTotal = unitPrice.mul(item.quantity);
-      subtotal = subtotal.add(itemTotal);
-      orderItems.push({
-        productId: item.productId,
-        variantId: item.variantId,
-        productName: item.product.name,
-        variantName: item.variant.name,
-        variantQuantity: new Prisma.Decimal(item.variant.quantity),
-        variantUnit: item.variant.unit,
-        variantSku: item.variant.sku,
-        unitPrice,
-        quantity: item.quantity,
-        totalPrice: itemTotal,
+  let order;
+  try {
+    order = await prisma.$transaction(async (transaction) => {
+      const cart = await transaction.cart.findUnique({
+        where: { userId },
+        include: { items: { include: { product: true, variant: true } } },
       });
-    }
+      if (!cart?.items.length) throw new HttpError(400, 'Your cart is empty.', 'EMPTY_CART');
 
-    for (const item of cart.items) {
-      const stockUpdate = await transaction.productVariant.updateMany({
-        where: { id: item.variantId, productId: item.productId, isActive: true, stock: { gte: item.quantity } },
-        data: { stock: { decrement: item.quantity } },
-      });
-      if (stockUpdate.count !== 1) {
-        throw new HttpError(409, `Stock changed while placing your order. Please review your cart.`, 'INSUFFICIENT_STOCK');
-      }
-      if (item.variant.isDefault) {
-        await transaction.product.update({
-          where: { id: item.productId },
-          data: { stock: { decrement: item.quantity }, price: item.variant.price },
-        });
-      }
-      await transaction.inventoryMovement.create({
-        data: {
+      const orderItems: Array<{
+        productId: string;
+        variantId: string;
+        productName: string;
+        variantName: string;
+        variantQuantity: Prisma.Decimal;
+        variantUnit: string;
+        variantSku: string;
+        unitPrice: Prisma.Decimal;
+        quantity: number;
+        totalPrice: Prisma.Decimal;
+      }> = [];
+      let subtotal = new Prisma.Decimal(0);
+
+      for (const item of cart.items) {
+        if (!item.product.isActive) {
+          throw new HttpError(409, `${item.product.name} is no longer available.`, 'PRODUCT_UNAVAILABLE');
+        }
+        if (!item.variant.isActive) {
+          throw new HttpError(409, `${item.product.name} (${item.variant.name}) is no longer available.`, 'VARIANT_UNAVAILABLE');
+        }
+        if (item.quantity > item.variant.stock) {
+          throw new HttpError(409, `Only ${item.variant.stock} ${item.product.name} (${item.variant.name}) available.`, 'INSUFFICIENT_STOCK');
+        }
+        const unitPrice = new Prisma.Decimal(item.variant.price);
+        const itemTotal = unitPrice.mul(item.quantity);
+        subtotal = subtotal.add(itemTotal);
+        orderItems.push({
           productId: item.productId,
           variantId: item.variantId,
-          type: 'ORDER',
-          quantity: -item.quantity,
-          reason: 'Stock reserved for customer order',
-          reference: input.idempotencyKey,
-        },
-      });
-    }
+          productName: item.product.name,
+          variantName: item.variant.name,
+          variantQuantity: new Prisma.Decimal(item.variant.quantity),
+          variantUnit: item.variant.unit,
+          variantSku: item.variant.sku,
+          unitPrice,
+          quantity: item.quantity,
+          totalPrice: itemTotal,
+        });
+      }
 
-    const provider = input.paymentMethod === 'CASH_ON_DELIVERY' ? 'cash-on-delivery' : 'monime';
-    const created = await transaction.order.create({
-      data: {
-        userId,
-        idempotencyKey: input.idempotencyKey,
-        customerName: input.customerName,
-        phone: input.phone,
-        email: input.email,
-        addressLine: input.addressLine,
-        area: input.area,
-        instructions: input.instructions,
-        paymentMethod: input.paymentMethod,
-        paymentStatus: 'PENDING',
-        subtotal,
-        deliveryFee: DELIVERY_FEE,
-        total: subtotal.add(DELIVERY_FEE),
-        items: { create: orderItems },
-        delivery: { create: { status: 'PENDING' } },
-        payment: {
-          create: {
-            provider,
-            transactionRef: `${provider.toUpperCase()}-${input.idempotencyKey}`,
-            amount: subtotal.add(DELIVERY_FEE),
-            status: 'PENDING',
+      for (const item of cart.items) {
+        const stockUpdate = await transaction.productVariant.updateMany({
+          where: { id: item.variantId, productId: item.productId, isActive: true, stock: { gte: item.quantity } },
+          data: { stock: { decrement: item.quantity } },
+        });
+        if (stockUpdate.count !== 1) {
+          throw new HttpError(409, `Stock changed while placing your order. Please review your cart.`, 'INSUFFICIENT_STOCK');
+        }
+        if (item.variant.isDefault) {
+          await syncProductFromDefaultVariant(transaction, item.productId);
+        }
+        await transaction.inventoryMovement.create({
+          data: {
+            productId: item.productId,
+            variantId: item.variantId,
+            type: 'ORDER',
+            quantity: -item.quantity,
+            reason: 'Stock reserved for customer order',
+            reference: input.idempotencyKey,
+          },
+        });
+      }
+
+      const provider = input.paymentMethod === 'CASH_ON_DELIVERY' ? 'cash-on-delivery' : 'monime';
+      const created = await transaction.order.create({
+        data: {
+          userId,
+          idempotencyKey: input.idempotencyKey,
+          customerName: input.customerName,
+          phone: input.phone,
+          email: input.email,
+          addressLine: input.addressLine,
+          area: input.area,
+          instructions: input.instructions,
+          paymentMethod: input.paymentMethod,
+          paymentStatus: 'PENDING',
+          subtotal,
+          deliveryFee: DELIVERY_FEE,
+          total: subtotal.add(DELIVERY_FEE),
+          items: { create: orderItems },
+          delivery: { create: { status: 'PENDING' } },
+          payment: {
+            create: {
+              provider,
+              transactionRef: `${provider.toUpperCase()}-${input.idempotencyKey}`,
+              amount: subtotal.add(DELIVERY_FEE),
+              status: 'PENDING',
+            },
           },
         },
-      },
-      include: { items: true, payment: true, delivery: true },
-    });
+        include: { items: true, payment: true, delivery: true },
+      });
 
-    if (created.payment) {
-      await transaction.paymentEvent.create({
+      if (created.payment) {
+        await transaction.paymentEvent.create({
+          data: {
+            paymentId: created.payment.id,
+            provider,
+            eventId: `${provider}-created-${created.payment.id}`,
+            eventType: 'PAYMENT_CREATED',
+            payload: JSON.stringify({ orderId: created.id, amount: created.payment.amount.toString(), currency: created.payment.currency }),
+          },
+        });
+      }
+
+      await transaction.cartItem.deleteMany({ where: { cartId: cart.id } });
+      await transaction.auditLog.create({
         data: {
-          paymentId: created.payment.id,
-          provider,
-          eventId: `${provider}-created-${created.payment.id}`,
-          eventType: 'PAYMENT_CREATED',
-          payload: JSON.stringify({ orderId: created.id, amount: created.payment.amount.toString(), currency: created.payment.currency }),
+          userId,
+          action: 'ORDER_CREATED',
+          entity: 'Order',
+          details: `Order ${created.id} created for NLe ${created.total.toString()}.`,
         },
       });
+      await transaction.notification.create({
+        data: {
+          userId,
+          orderId: created.id,
+          type: 'ORDER_CREATED',
+          message: `Order ${created.id} has been received.`,
+        },
+      });
+
+      return created;
+    });
+  } catch (error) {
+    // A concurrent submit with the same Idempotency-Key committed first and the unique constraint
+    // rejected this one. Replay the order that was created, so the client sees success instead of a
+    // confusing conflict. Nothing from this attempt was written, because the transaction rolled back.
+    if (isUniqueViolation(error)) {
+      const replay = await findOrderByIdempotencyKey(userId, input.idempotencyKey);
+      if (replay) return replay;
     }
-
-    await transaction.cartItem.deleteMany({ where: { cartId: cart.id } });
-    await transaction.auditLog.create({
-      data: {
-        userId,
-        action: 'ORDER_CREATED',
-        entity: 'Order',
-        details: `Order ${created.id} created for NLe ${created.total.toString()}.`,
-      },
-    });
-    await transaction.notification.create({
-      data: {
-        userId,
-        orderId: created.id,
-        type: 'ORDER_CREATED',
-        message: `Order ${created.id} has been received.`,
-      },
-    });
-
-    return created;
-  });
+    throw error;
+  }
 
   if (input.email) {
-    try {
-      await emailProvider.send({
-        to: input.email,
-        subject: `Order ${order.id} received`,
-        text: `Your order ${order.id} is received. Total: NLe ${order.total.toString()}.`,
-      });
-    } catch (error) {
-      console.error(`Order confirmation email failed for order ${order.id}:`, error);
-    }
+    sendEmailInBackground({
+      to: input.email,
+      subject: `Order ${order.id} received`,
+      text: `Your order ${order.id} is received. Total: NLe ${order.total.toString()}.`,
+    }, `order ${order.id} confirmation`);
   }
   return order;
 }
@@ -230,10 +244,7 @@ export async function updateOrderStatus(orderId: string, status: string, actorId
             data: { stock: { increment: item.quantity } },
           });
           if (variant?.isDefault) {
-            await transaction.product.update({
-              where: { id: item.productId },
-              data: { stock: { increment: item.quantity } },
-            });
+            await syncProductFromDefaultVariant(transaction, item.productId);
           }
         } else {
           await transaction.product.update({
@@ -298,15 +309,11 @@ export async function updateOrderStatus(orderId: string, status: string, actorId
   });
 
   if (order.email) {
-    try {
-      await emailProvider.send({
-        to: order.email,
-        subject: `Order ${order.id} update`,
-        text: `Your demonstration order status is now ${status}.`,
-      });
-    } catch (error) {
-      console.error(`Order status email failed for order ${order.id}:`, error);
-    }
+    sendEmailInBackground({
+      to: order.email,
+      subject: `Order ${order.id} update`,
+      text: `Your demonstration order status is now ${status}.`,
+    }, `order ${order.id} status update`);
   }
   return order;
 }

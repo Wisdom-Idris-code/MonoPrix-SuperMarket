@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { Layout } from '../components/Layout';
 import { ApiError, apiPost } from '../lib/api';
 import { flushPendingCartWrites } from '../lib/cartSync';
+import { useDeliveryFee } from '../lib/storeConfig';
 import { formatSLE, useAuthStore, useCartStore } from '../lib/store';
 
 const checkoutSchema = z.object({
@@ -49,7 +50,9 @@ export function CheckoutPage() {
   });
 
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const deliveryFee = items.length ? 50 : 0;
+  const configuredFee = useDeliveryFee();
+  // null until the fee loads. Never display a fee the server has not confirmed.
+  const deliveryFee = items.length ? configuredFee : 0;
 
   async function placeOrder(fields: CheckoutFields) {
     setError('');
@@ -152,8 +155,8 @@ export function CheckoutPage() {
                 <div key={item.id} className="row-line summary-product"><span>{item.name} × {item.quantity}</span><strong>{formatSLE(item.price * item.quantity)}</strong></div>
               ))}
               <div className="row-line"><span>Subtotal estimate</span><strong>{formatSLE(subtotal)}</strong></div>
-              <div className="row-line"><span>Delivery estimate</span><strong>{formatSLE(deliveryFee)}</strong></div>
-              <div className="row-line total-line"><span>Estimated total</span><span>{formatSLE(subtotal + deliveryFee)}</span></div>
+              <div className="row-line"><span>Delivery estimate</span><strong>{deliveryFee === null ? 'Calculated at checkout' : formatSLE(deliveryFee)}</strong></div>
+              <div className="row-line total-line"><span>Estimated total</span><span>{deliveryFee === null ? 'Confirmed at checkout' : formatSLE(subtotal + deliveryFee)}</span></div>
               <p className="summary-note">The server recalculates the total using current catalogue prices and stock.</p>
             </aside>
           </div>

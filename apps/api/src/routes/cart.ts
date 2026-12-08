@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../lib/db.js';
 import { asyncHandler, HttpError } from '../lib/errors.js';
@@ -7,6 +8,37 @@ import { parseBody } from '../lib/validation.js';
 
 const router = Router();
 router.use(requireAuth);
+
+type CartWriter = Pick<Prisma.TransactionClient, 'cartItem'>;
+
+// Adds quantity to one cart line without a read-modify-write race. The increment is conditional on
+// the result staying within stock, so two concurrent adds cannot both pass a stale stock check and
+// then overwrite each other's quantity. A new line is created only when none exists.
+async function addToCartLine(writer: CartWriter, input: {
+  cartId: string;
+  productId: string;
+  variantId: string;
+  quantity: number;
+  stock: number;
+  productName: string;
+  variantName: string;
+}) {
+  const incremented = await writer.cartItem.updateMany({
+    where: { cartId: input.cartId, variantId: input.variantId, quantity: { lte: input.stock - input.quantity } },
+    data: { quantity: { increment: input.quantity } },
+  });
+  if (incremented.count === 1) return;
+
+  const existing = await writer.cartItem.findUnique({
+    where: { cartId_variantId: { cartId: input.cartId, variantId: input.variantId } },
+  });
+  if (existing || input.quantity > input.stock) {
+    throw new HttpError(409, `Only ${input.stock} ${input.productName} (${input.variantName}) available.`, 'INSUFFICIENT_STOCK');
+  }
+  await writer.cartItem.create({
+    data: { cartId: input.cartId, productId: input.productId, variantId: input.variantId, quantity: input.quantity },
+  });
+}
 
 function getRouteParam(value: string | string[] | undefined): string {
   return Array.isArray(value) ? value[0] ?? '' : value ?? '';
@@ -77,15 +109,14 @@ router.post('/items', asyncHandler(async (req, res) => {
   });
   if (!variant) throw new HttpError(404, 'Product package is no longer available.', 'VARIANT_NOT_FOUND');
   const cart = await getOrCreateCart(req.user!.id);
-  const existing = cart.items.find((item) => item.variantId === variant.id);
-  const totalQuantity = (existing?.quantity ?? 0) + input.quantity;
-  if (totalQuantity > variant.stock) {
-    throw new HttpError(409, `Only ${variant.stock} ${product.name} (${variant.name}) available.`, 'INSUFFICIENT_STOCK');
-  }
-  await prisma.cartItem.upsert({
-    where: { cartId_variantId: { cartId: cart.id, variantId: variant.id } },
-    create: { cartId: cart.id, productId: product.id, variantId: variant.id, quantity: input.quantity },
-    update: { quantity: totalQuantity },
+  await addToCartLine(prisma, {
+    cartId: cart.id,
+    productId: product.id,
+    variantId: variant.id,
+    quantity: input.quantity,
+    stock: variant.stock,
+    productName: product.name,
+    variantName: variant.name,
   });
   res.status(201).json({ data: { cart: cartResponse(await getOrCreateCart(req.user!.id)) } });
 }));
@@ -98,6 +129,14 @@ router.patch('/items/:itemId', asyncHandler(async (req, res) => {
     include: { variant: true, product: true },
   });
   if (!item) throw new HttpError(404, 'Cart item not found.', 'CART_ITEM_NOT_FOUND');
+  // Lowering or removing a line stays allowed, so a customer can clear an unavailable item. Only a
+  // positive quantity needs the product and package to still be on sale, as POST /items requires.
+  if (quantity > 0 && !item.product.isActive) {
+    throw new HttpError(404, 'Product not found.', 'PRODUCT_NOT_FOUND');
+  }
+  if (quantity > 0 && !item.variant.isActive) {
+    throw new HttpError(404, 'Product package is no longer available.', 'VARIANT_NOT_FOUND');
+  }
   if (quantity > item.variant.stock) {
     throw new HttpError(409, `Only ${item.variant.stock} ${item.product.name} (${item.variant.name}) available.`, 'INSUFFICIENT_STOCK');
   }
@@ -133,15 +172,14 @@ router.post('/merge', asyncHandler(async (req, res) => {
       if (!product) continue;
       const variant = product.variants[0];
       if (!variant) continue;
-      const existing = await transaction.cartItem.findUnique({ where: { cartId_variantId: { cartId: cart.id, variantId: variant.id } } });
-      const quantity = (existing?.quantity ?? 0) + guestItem.quantity;
-      if (quantity > variant.stock) {
-        throw new HttpError(409, `Only ${variant.stock} ${product.name} (${variant.name}) available.`, 'INSUFFICIENT_STOCK');
-      }
-      await transaction.cartItem.upsert({
-        where: { cartId_variantId: { cartId: cart.id, variantId: variant.id } },
-        create: { cartId: cart.id, productId: product.id, variantId: variant.id, quantity: guestItem.quantity },
-        update: { quantity },
+      await addToCartLine(transaction, {
+        cartId: cart.id,
+        productId: product.id,
+        variantId: variant.id,
+        quantity: guestItem.quantity,
+        stock: variant.stock,
+        productName: product.name,
+        variantName: variant.name,
       });
     }
   });
