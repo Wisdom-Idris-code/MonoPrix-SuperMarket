@@ -42,7 +42,9 @@ function getCredentials() {
   };
 }
 
-async function monimeRequest(path: string, init: RequestInit) {
+// Some Monime operations, such as DELETE, return only { success: true } with no result. Those callers
+// pass allowNoResult. All other responses must carry a result, or the response is rejected as invalid.
+async function monimeRequest(path: string, init: RequestInit, options: { allowNoResult?: boolean } = {}) {
   const { accessToken, spaceId } = getCredentials();
   const response = await fetch(`${API_BASE_URL}${path}`, {
     ...init,
@@ -58,7 +60,10 @@ async function monimeRequest(path: string, init: RequestInit) {
     throw new HttpError(502, `Monime request failed with status ${response.status}.`, 'MONIME_REQUEST_FAILED');
   }
   const responseBody: unknown = await response.json();
-  const envelope = z.object({ success: z.literal(true), result: z.unknown() }).safeParse(responseBody);
+  const envelopeSchema = options.allowNoResult
+    ? z.object({ success: z.literal(true) }).passthrough()
+    : z.object({ success: z.literal(true), result: z.unknown() });
+  const envelope = envelopeSchema.safeParse(responseBody);
   if (!envelope.success) {
     throw new HttpError(502, 'Monime returned an invalid response.', 'MONIME_INVALID_RESPONSE');
   }
@@ -112,6 +117,12 @@ export async function createMonimeCheckout(input: {
 export async function getMonimeCheckout(sessionId: string) {
   const result = await monimeRequest(`/checkout-sessions/${encodeURIComponent(sessionId)}`, { method: 'GET' });
   return checkoutSessionSchema.parse(result);
+}
+
+// Cancels a checkout session at Monime. Monime allows this only before the customer has opened the
+// session. Used for a session that lost a race and so was never shown to the customer.
+export async function cancelMonimeCheckout(sessionId: string) {
+  await monimeRequest(`/checkout-sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' }, { allowNoResult: true });
 }
 
 export function verifyMonimeWebhookSignature(

@@ -129,6 +129,14 @@ router.patch('/items/:itemId', asyncHandler(async (req, res) => {
     include: { variant: true, product: true },
   });
   if (!item) throw new HttpError(404, 'Cart item not found.', 'CART_ITEM_NOT_FOUND');
+  // Lowering or removing a line stays allowed, so a customer can clear an unavailable item. Only a
+  // positive quantity needs the product and package to still be on sale, as POST /items requires.
+  if (quantity > 0 && !item.product.isActive) {
+    throw new HttpError(404, 'Product not found.', 'PRODUCT_NOT_FOUND');
+  }
+  if (quantity > 0 && !item.variant.isActive) {
+    throw new HttpError(404, 'Product package is no longer available.', 'VARIANT_NOT_FOUND');
+  }
   if (quantity > item.variant.stock) {
     throw new HttpError(409, `Only ${item.variant.stock} ${item.product.name} (${item.variant.name}) available.`, 'INSUFFICIENT_STOCK');
   }

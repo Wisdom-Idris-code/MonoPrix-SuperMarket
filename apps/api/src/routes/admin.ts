@@ -44,10 +44,10 @@ router.get('/dashboard', requirePermission('dashboard:read'), asyncHandler(async
     prisma.productVariant.findMany({
       where: { isActive: true, product: { isActive: true }, stock: { lte: 10 } },
       include: { product: { select: { name: true } } },
-      orderBy: { stock: 'asc' },
+      orderBy: [{ stock: 'asc' }, { id: 'asc' }],
       take: 10,
     }),
-    prisma.order.findMany({ include: { user: { select: { name: true, email: true } } }, orderBy: { createdAt: 'desc' }, take: 8 }),
+    prisma.order.findMany({ include: { user: { select: { name: true, email: true } } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 8 }),
   ]);
   res.json({
     data: {
@@ -82,7 +82,7 @@ router.get('/products', requirePermission('catalog:read'), asyncHandler(async (r
     },
     include: {
       category: { select: { id: true, name: true, slug: true } },
-      variants: { orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }] },
+      variants: { orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }] },
     },
     orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
     take: 100,
@@ -93,7 +93,7 @@ router.get('/products', requirePermission('catalog:read'), asyncHandler(async (r
 router.get('/categories', requirePermission('categories:read'), asyncHandler(async (_req, res) => {
   const categories = await prisma.category.findMany({
     include: { _count: { select: { products: true } } },
-    orderBy: { name: 'asc' },
+    orderBy: [{ name: 'asc' }, { id: 'asc' }],
   });
   res.json({ data: { categories } });
 }));
@@ -408,7 +408,9 @@ router.patch('/products/:id', requirePermission('catalog:write'), asyncHandler(a
   const imageUrls = input.cloudinaryPublicId ? cloudinaryDeliveryUrls(input.cloudinaryPublicId) : null;
   const product = await prisma.$transaction(async (transaction) => {
     const { price, stock, reviewedAt, variants: requestedVariants, ...rest } = productChanges;
-    const existingVariants = before.variants ?? [];
+    // Read the variants inside the transaction. `before` was read outside it, so its stock and price can
+    // be stale by the time this request writes.
+    const existingVariants = await transaction.productVariant.findMany({ where: { productId } });
     let defaultVariant = existingVariants.find((variant: { isDefault: boolean }) => variant.isDefault);
 
     if (requestedVariants) {
@@ -472,43 +474,45 @@ router.patch('/products/:id', requirePermission('catalog:write'), asyncHandler(a
         });
       }
     } else if (defaultVariant && (price !== undefined || stock !== undefined || input.sku !== undefined)) {
-      const nextPrice = price !== undefined ? new Prisma.Decimal(price) : defaultVariant.price;
-      const nextStock = stock !== undefined ? stock : defaultVariant.stock;
-      const nextSku = input.sku ?? defaultVariant.sku;
-      await transaction.productVariant.update({
-        where: { id: defaultVariant.id },
-        data: { price: nextPrice, stock: nextStock, sku: nextSku },
-      });
-      if (nextStock !== defaultVariant.stock) {
+      // Write only the fields this request sets. Writing unchanged values back could overwrite a concurrent
+      // change to them, such as an inventory adjustment made after this request started.
+      const stockChanged = stock !== undefined && stock !== defaultVariant.stock;
+      const variantChanges = {
+        ...(price !== undefined ? { price: new Prisma.Decimal(price) } : {}),
+        ...(input.sku !== undefined ? { sku: input.sku } : {}),
+        ...(stockChanged ? { stock } : {}),
+      };
+      if (stockChanged) {
+        // Compare-and-set: the write applies only if the stock still equals the value read above.
+        const written = await transaction.productVariant.updateMany({
+          where: { id: defaultVariant.id, stock: defaultVariant.stock },
+          data: variantChanges,
+        });
+        if (written.count !== 1) {
+          throw new HttpError(409, 'Stock changed while this product was being edited. Reload the product and try again.', 'STOCK_CHANGED');
+        }
         await transaction.inventoryMovement.create({
           data: {
             productId,
             variantId: defaultVariant.id,
             type: 'ADMIN_ADJUSTMENT',
-            quantity: nextStock - defaultVariant.stock,
+            quantity: stock! - defaultVariant.stock,
             reason: 'Stock changed during product update',
             reference: 'product-edit',
           },
         });
+      } else if (Object.keys(variantChanges).length) {
+        await transaction.productVariant.update({ where: { id: defaultVariant.id }, data: variantChanges });
       }
     }
 
-    const defaultPrice = requestedVariants
-      ? new Prisma.Decimal(requestedVariants.find((variant) => variant.isDefault)!.price)
-      : price !== undefined ? new Prisma.Decimal(price) : defaultVariant?.price;
-    const defaultStock = requestedVariants
-      ? requestedVariants.find((variant) => variant.isDefault)!.stock
-      : stock ?? defaultVariant?.stock;
-    const defaultSku = requestedVariants
-      ? requestedVariants.find((variant) => variant.isDefault)!.sku
-      : input.sku ?? defaultVariant?.sku;
+    // Product.stock, price, and sku copy the default variant. Sync after the variant writes so the copy
+    // matches the variant values that were just written.
+    await syncProductFromDefaultVariant(transaction, productId);
     const updated = await transaction.product.update({
       where: { id: productId },
       data: {
         ...rest,
-        ...(defaultPrice !== undefined ? { price: defaultPrice } : {}),
-        ...(defaultStock !== undefined ? { stock: defaultStock } : {}),
-        ...(defaultSku !== undefined ? { sku: defaultSku } : {}),
         ...(reviewedAt !== undefined ? { reviewedAt: reviewedAt ? new Date(reviewedAt) : null } : {}),
         ...(imageUrls ? imageUrls : {}),
       },
@@ -601,7 +605,7 @@ router.get('/inventory', requirePermission('inventory:read'), asyncHandler(async
       ...(lowStock ? { stock: { lte: 10 } } : {}),
     },
     include: { product: { select: { id: true, name: true, category: { select: { name: true } } } } },
-    orderBy: { stock: 'asc' },
+    orderBy: [{ stock: 'asc' }, { id: 'asc' }],
     take: 200,
   });
   res.json({
@@ -631,7 +635,7 @@ router.get('/inventory/movements', requirePermission('inventory:read'), asyncHan
       product: { select: { id: true, sku: true, name: true } },
       variant: { select: { id: true, sku: true, name: true, quantity: true, unit: true } },
     },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 200,
   });
   res.json({ data: { movements } });
@@ -749,7 +753,7 @@ router.get('/users', requirePermission('users:manage'), asyncHandler(async (req,
       ...(q ? { OR: [{ name: { contains: q, mode: 'insensitive' } }, { email: { contains: q, mode: 'insensitive' } }] } : {}),
     },
     select: { id: true, name: true, email: true, role: true, phone: true, isActive: true, createdAt: true },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 100,
   });
   res.json({ data: { users } });
@@ -831,7 +835,7 @@ router.patch('/users/:id', requirePermission('users:manage'), asyncHandler(async
 router.get('/audit-logs', requirePermission('audit:read'), asyncHandler(async (req, res) => {
   const logs = await prisma.auditLog.findMany({
     include: { user: { select: { id: true, name: true, email: true, role: true } } },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 200,
   });
   res.json({ data: { logs } });

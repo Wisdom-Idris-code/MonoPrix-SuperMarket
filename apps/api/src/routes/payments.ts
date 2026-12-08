@@ -6,7 +6,7 @@ import { requireAuth } from '../lib/auth.js';
 import { prisma } from '../lib/db.js';
 import { asyncHandler, HttpError } from '../lib/errors.js';
 import { parseBody } from '../lib/validation.js';
-import { createMonimeCheckout, getMonimeCheckout, sleToMinorUnits, verifyMonimeWebhookSignature } from '../services/monime.js';
+import { cancelMonimeCheckout, createMonimeCheckout, getMonimeCheckout, sleToMinorUnits, verifyMonimeWebhookSignature } from '../services/monime.js';
 
 const router = Router();
 const monimeEventSchema = z.object({
@@ -235,6 +235,37 @@ router.post('/webhooks/mock', asyncHandler(async (req, res) => {
   res.json({ data: { accepted: true, duplicate: !applied } });
 }));
 
+// Cancels a checkout session that lost the storage race. The customer was never sent to it, so it
+// must not stay payable at Monime. A failure is recorded and not raised: the payment still proceeds
+// through the stored session.
+async function cancelLosingCheckoutSession(paymentId: string, orderId: string, sessionId: string) {
+  try {
+    await cancelMonimeCheckout(sessionId);
+    await prisma.paymentEvent.create({
+      data: {
+        paymentId,
+        provider: 'monime',
+        eventId: `losing-session-cancelled-${randomUUID()}`,
+        eventType: 'MONIME_LOSING_CHECKOUT_SESSION_CANCELLED',
+        payload: JSON.stringify({ sessionId, orderId }),
+      },
+    });
+  } catch (error) {
+    console.error(`Could not cancel losing Monime checkout session ${sessionId} for order ${orderId}:`, error);
+    await prisma.paymentEvent.create({
+      data: {
+        paymentId,
+        provider: 'monime',
+        eventId: `losing-session-cancel-failed-${randomUUID()}`,
+        eventType: 'MONIME_LOSING_CHECKOUT_SESSION_CANCEL_FAILED',
+        payload: JSON.stringify({ sessionId, orderId, message: error instanceof Error ? error.message : 'Unknown cancellation error' }),
+      },
+    }).catch((recordError: unknown) => {
+      console.error('Could not record the failed cancellation:', recordError);
+    });
+  }
+}
+
 // Returns the redirect URL for a checkout session that is already stored on the payment.
 async function redirectUrlForStoredSession(stored: { providerSessionId: string | null; payload: string | null }) {
   const saved = z.object({ redirectUrl: z.string().url() }).safeParse(
@@ -358,6 +389,7 @@ router.post('/initiate', requireAuth, asyncHandler(async (req, res) => {
     return true;
   });
   if (!stored) {
+    await cancelLosingCheckoutSession(payment.id, order.id, checkout.id);
     const current = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
     const redirectUrl = await redirectUrlForStoredSession(current);
     return res.json({ data: { payment: { id: payment.id, status: current.status, provider: 'monime', redirectUrl } } });
