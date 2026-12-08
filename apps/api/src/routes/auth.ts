@@ -5,7 +5,7 @@ import { prisma } from '../lib/db.js';
 import { asyncHandler, HttpError } from '../lib/errors.js';
 import { clearAuthCookie, getCurrentUser, requireAuth, setAuthCookie, signToken } from '../lib/auth.js';
 import { parseBody } from '../lib/validation.js';
-import { emailProvider } from '../services/notifications.js';
+import { sendEmailInBackground } from '../services/notifications.js';
 
 const router = Router();
 const registerSchema = z.object({
@@ -36,15 +36,11 @@ router.post('/register', asyncHandler(async (req, res) => {
     });
     const token = signToken({ userId: user.id, email: user.email, role: 'CUSTOMER' });
     setAuthCookie(res, token);
-    try {
-      await emailProvider.send({
-        to: user.email,
-        subject: 'Welcome to Monoprix Online',
-        text: `Welcome ${user.name}. This is a demonstration account for the Monoprix Online concept.`,
-      });
-    } catch (error) {
-      console.error(`Welcome email failed for user ${user.id}:`, error);
-    }
+    sendEmailInBackground({
+      to: user.email,
+      subject: 'Welcome to Monoprix Online',
+      text: `Welcome ${user.name}. This is a demonstration account for the Monoprix Online concept.`,
+    }, `welcome email for user ${user.id}`);
     res.status(201).json({ data: { user } });
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'P2002') {

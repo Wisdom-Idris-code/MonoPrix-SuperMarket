@@ -14,10 +14,16 @@ export interface SmsProvider {
   send(phone: string, message: string): Promise<void>;
 }
 
+// Bounds how long a single email request may hold a connection. Without it, a hung provider
+// would hold the calling request open indefinitely.
+const EMAIL_TIMEOUT_MS = 5_000;
+
 class ResendEmailProvider implements EmailProvider {
   async send(message: NotificationMessage) {
     if (!config.RESEND_API_KEY || !config.RESEND_FROM_EMAIL) {
-      console.info(`[email:demo] ${message.subject} queued for configured customer; Resend is not configured.`);
+      // Logged as not sent, so nobody reads "queued" and assumes delivery. The recipient address is
+      // deliberately omitted from logs.
+      console.warn(`[email] Not sent because Resend is not configured: "${message.subject}".`);
       return;
     }
 
@@ -33,6 +39,7 @@ class ResendEmailProvider implements EmailProvider {
         subject: message.subject,
         text: message.text,
       }),
+      signal: AbortSignal.timeout(EMAIL_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -49,4 +56,12 @@ class UnconfiguredSmsProvider implements SmsProvider {
 }
 
 export const emailProvider: EmailProvider = new ResendEmailProvider();
+
+// Email is a side effect of a request, not part of it. Sending in the background means a slow or
+// failing provider can never delay or fail checkout, registration, or a status update.
+export function sendEmailInBackground(message: NotificationMessage, context: string) {
+  void emailProvider.send(message).catch((error: unknown) => {
+    console.error(`Email failed (${context}):`, error);
+  });
+}
 export const smsProvider: SmsProvider = new UnconfiguredSmsProvider();

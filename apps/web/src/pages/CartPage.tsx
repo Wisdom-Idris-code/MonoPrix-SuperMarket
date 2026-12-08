@@ -2,15 +2,18 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { removeCartProduct, updateCartProductQuantity } from '../lib/cartSync';
+import { useDeliveryFee } from '../lib/storeConfig';
 import { useCartStore, formatSLE } from '../lib/store';
 import { formatVariantPackageSize } from '../lib/variantFormat';
 
 export function CartPage() {
   const items = useCartStore((state) => state.items);
   const [notice, setNotice] = useState('');
+  const configuredFee = useDeliveryFee();
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const deliveryFee = subtotal > 0 ? 50 : 0;
-  const total = subtotal + deliveryFee;
+  // null until the fee loads. Never display a fee the server has not confirmed.
+  const deliveryFee = subtotal > 0 ? configuredFee : 0;
+  const total = deliveryFee === null ? null : subtotal + deliveryFee;
 
   async function changeQuantity(itemId: string, value: number) {
     setNotice('');
@@ -79,8 +82,8 @@ export function CartPage() {
             <p className="eyebrow">Order summary</p>
             <h2>At a glance</h2>
             <div className="row-line"><span>Subtotal</span><strong>{formatSLE(subtotal)}</strong></div>
-            <div className="row-line"><span>Delivery estimate</span><strong>{formatSLE(deliveryFee)}</strong></div>
-            <div className="row-line total-line"><span>Estimated total</span><span>{formatSLE(total)}</span></div>
+            <div className="row-line"><span>Delivery estimate</span><strong>{deliveryFee === null ? 'Calculated at checkout' : formatSLE(deliveryFee)}</strong></div>
+            <div className="row-line total-line"><span>Estimated total</span><span>{total === null ? 'Confirmed at checkout' : formatSLE(total)}</span></div>
             <p className="summary-note">Final prices and stock are confirmed by the server at checkout.</p>
             {items.length > 0 && (
               <Link to="/checkout" className="primary-btn full-width-button">Continue to checkout</Link>

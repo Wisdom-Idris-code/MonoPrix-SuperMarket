@@ -8,6 +8,7 @@ import { prisma } from '../lib/db.js';
 import { asyncHandler, HttpError } from '../lib/errors.js';
 import { parseBody } from '../lib/validation.js';
 import { updateOrderStatus } from '../services/order-service.js';
+import { syncProductFromDefaultVariant } from '../lib/stock.js';
 import { cloudinaryDeliveryUrls, uploadImageToCloudinary } from '../services/cloudinary.js';
 import { imageUpload, validateImageSignature } from '../lib/image-upload.js';
 import { previewOpenFoodFactsProduct } from '../services/open-food-facts.js';
@@ -83,7 +84,7 @@ router.get('/products', requirePermission('catalog:read'), asyncHandler(async (r
       category: { select: { id: true, name: true, slug: true } },
       variants: { orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }] },
     },
-    orderBy: { updatedAt: 'desc' },
+    orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
     take: 100,
   });
   res.json({ data: { products } });
@@ -573,7 +574,7 @@ router.get('/orders', requirePermission('orders:read'), asyncHandler(async (req,
       ...(q ? { OR: [{ id: { contains: q } }, { customerName: { contains: q } }, { phone: { contains: q } }] } : {}),
     },
     include: { items: true, user: { select: { name: true, email: true, phone: true } }, delivery: true },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 100,
   });
   res.json({ data: { orders } });
@@ -661,10 +662,7 @@ router.post('/inventory/adjustments', requirePermission('inventory:manage'), asy
       throw new HttpError(409, 'Adjustment would make stock negative.', 'NEGATIVE_INVENTORY');
     }
     if (variant.isDefault) {
-      await transaction.product.update({
-        where: { id: variant.productId },
-        data: { stock: { increment: quantity } },
-      });
+      await syncProductFromDefaultVariant(transaction, variant.productId);
     }
     const movement = await transaction.inventoryMovement.create({
       data: { productId: variant.productId, variantId: variant.id, type: 'MANUAL_ADJUSTMENT', quantity, reason },

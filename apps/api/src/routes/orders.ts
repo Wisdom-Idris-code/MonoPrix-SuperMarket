@@ -33,7 +33,7 @@ router.get('/', asyncHandler(async (req, res) => {
   const orders = await prisma.order.findMany({
     where: { userId: req.user!.id },
     include: { items: true, delivery: true },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 100,
   });
   res.json({ data: { orders } });

@@ -27,6 +27,7 @@ const [{ default: app }, { prisma }, { signToken, hasPermission, permissions }, 
 ]);
 const { DEFAULT_DELIVERY_FEE, formatSLE } = await import('../src/lib/currency.js');
 const { validateImageSignature } = await import('../src/lib/image-upload.js');
+const { emailProvider } = await import('../src/services/notifications.js');
 const { sleToMinorUnits, verifyMonimeWebhookSignature } = await import('../src/services/monime.js');
 const { assertSafeDemoSeedTarget } = await import('../src/lib/demo-seed-safety.js');
 const { assertIsolatedTestDatabase } = await import('../src/lib/test-database-safety.js');
@@ -381,17 +382,27 @@ test('cart writes require authentication and enforce current stock', async () =>
     userId: testUser.id,
     items: cartItems,
   }));
-  stub(prisma.cartItem, 'upsert', async (argument) => {
-    const data = (argument as { create: { productId: string; quantity: number } }).create;
+  // Mirrors the database semantics: an increment applies only when the result stays within the bound.
+  stub(prisma.cartItem, 'updateMany', async (argument) => {
+    const { where, data } = argument as { where: { quantity: { lte: number } }; data: { quantity: { increment: number } } };
+    const item = cartItems[0];
+    if (!item || Number(item.quantity) > where.quantity.lte) return { count: 0 };
+    item.quantity = Number(item.quantity) + data.quantity.increment;
     writes += 1;
-    cartItems = [{
+    return { count: 1 };
+  });
+  stub(prisma.cartItem, 'findUnique', async () => cartItems[0] ?? null);
+  stub(prisma.cartItem, 'create', async (argument) => {
+    const data = (argument as { data: { productId: string; quantity: number } }).data;
+    writes += 1;
+    cartItems.push({
       id: 'cart-item-test-1',
       productId: data.productId,
       variantId: variant.id,
       quantity: data.quantity,
       product,
       variant,
-    }];
+    });
     return { id: 'cart-item-test-1' };
   });
 
@@ -418,6 +429,16 @@ test('cart writes require authentication and enforce current stock', async () =>
   assert.equal(accepted.status, 201);
   assert.equal(writes, 1);
   assert.equal((await accepted.json() as { data: { cart: { items: Array<{ quantity: number }> } } }).data.cart.items[0].quantity, 2);
+
+  // The line is now at stock, so one more unit must be rejected without writing.
+  const overLine = await fetch(`${baseUrl}/cart/items`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookieFor() },
+    body: JSON.stringify({ productId: product.id, quantity: 1 }),
+  });
+  assert.equal(overLine.status, 409);
+  assert.equal(writes, 1);
+  assert.equal(cartItems[0].quantity, 2);
 });
 
 test('image validation matches JPEG, PNG, and WebP signatures to declared MIME types', () => {
@@ -823,9 +844,9 @@ test('Monime initiates an idempotent SLE hosted checkout using minor units', asy
     }
     return httpFetch(input, init);
   });
-  stub(prisma.payment, 'update', async (argument) => {
+  stub(prisma.payment, 'updateMany', async (argument) => {
     savedData = (argument as { data: Record<string, unknown> }).data;
-    return payment;
+    return { count: 1 };
   });
   stub(prisma.paymentEvent, 'create', async () => ({}));
   stub(prisma, '$transaction', async (callback) => (
@@ -1152,7 +1173,12 @@ test('checkout prices orders from the database, reserves stock, and empties the 
     stockUpdate = argument as Record<string, unknown>;
     return { count: 1 };
   });
-  stub(prisma.product, 'update', async () => ({ ...product }));
+  let mirrorUpdate: Record<string, unknown> | undefined;
+  stub(prisma.productVariant, 'findFirst', async () => ({ stock: 3, price: variant.price }));
+  stub(prisma.product, 'update', async (argument) => {
+    mirrorUpdate = argument as Record<string, unknown>;
+    return { ...product };
+  });
   stub(prisma.inventoryMovement, 'create', async () => ({}));
   stub(prisma.order, 'create', async (argument) => {
     orderCreate = argument as Record<string, unknown>;
@@ -1181,6 +1207,7 @@ test('checkout prices orders from the database, reserves stock, and empties the 
   assert.equal(((orderCreate?.data as { total: { toString(): string } }).total).toString(), '301');
   assert.equal((stockUpdate?.where as { stock: { gte: number } }).stock.gte, 2);
   assert.equal((stockUpdate?.data as { stock: { decrement: number } }).stock.decrement, 2);
+  assert.deepEqual(mirrorUpdate?.data, { stock: 3, price: variant.price });
   assert.equal(cartCleared, true);
 });
 
@@ -1331,6 +1358,284 @@ test('administrators can authorize a refund for an order flagged after a cancell
   assert.equal(response.status, 201);
   assert.equal((authorizedEvent?.data as { eventType: string }).eventType, 'REFUND_AUTHORIZED');
   assert.equal((await response.json() as { data: { processed: boolean } }).data.processed, false);
+});
+
+// Standard checkout stubs shared by the tests below.
+function stubCheckoutWrites(options: { emailSend?: unknown } = {}) {
+  const product = { id: 'product-test-1', name: 'Test Rice', price: '125.50', stock: 5, isActive: true };
+  const variant = {
+    id: 'variant-test-1', productId: product.id, name: 'Standard', quantity: '1', unit: 'item',
+    sku: 'RICE-001', price: '125.50', stock: 5, isActive: true, isDefault: true,
+  };
+  stub(prisma.order, 'findFirst', async () => null);
+  stub(prisma.cart, 'findUnique', async () => ({
+    id: 'cart-test-1',
+    items: [{ productId: product.id, variantId: variant.id, quantity: 2, product, variant }],
+  }));
+  stub(prisma.productVariant, 'updateMany', async () => ({ count: 1 }));
+  stub(prisma.productVariant, 'findFirst', async () => ({ stock: 3, price: variant.price }));
+  stub(prisma.product, 'update', async () => ({ ...product }));
+  stub(prisma.inventoryMovement, 'create', async () => ({}));
+  stub(prisma.order, 'create', async () => ({ id: 'order-test-1', total: '301.00', email: 'buyer@example.test', userId: testUser.id }));
+  stub(prisma.paymentEvent, 'create', async () => ({}));
+  stub(prisma.cartItem, 'deleteMany', async () => ({ count: 1 }));
+  stub(prisma.auditLog, 'create', async () => ({}));
+  stub(prisma.notification, 'create', async () => ({}));
+  stub(prisma, '$transaction', async (callback) => (
+    (callback as (transaction: typeof prisma) => Promise<unknown>)(prisma)
+  ));
+  if (options.emailSend) stub(emailProvider, 'send', options.emailSend);
+}
+
+const checkoutInput = {
+  customerName: testUser.name,
+  phone: '+232000000',
+  addressLine: '1 Test Street',
+  area: 'Freetown',
+  paymentMethod: 'CASH_ON_DELIVERY' as const,
+};
+
+test('order confirmation email is sent in the background and cannot delay checkout', { timeout: 5_000 }, async () => {
+  stubCheckoutWrites({ emailSend: () => new Promise<void>(() => {}) }); // provider never answers
+  const order = await createOrder(testUser.id, {
+    ...checkoutInput,
+    email: 'buyer@example.test',
+    idempotencyKey: '3c1e8c9a-2f3d-4b8e-9a7c-5d6e7f8a9b0c',
+  });
+  assert.equal(order.id, 'order-test-1');
+});
+
+test('a duplicate checkout submit replays the original order and sends no second email', async () => {
+  const original = { id: 'order-test-1', items: [], payment: null, delivery: null, total: '301.00' };
+  let lookups = 0;
+  let emailsSent = 0;
+  stubCheckoutWrites({ emailSend: async () => { emailsSent += 1; } });
+  // The first lookup finds nothing; the replay after the unique-constraint failure finds the original.
+  stub(prisma.order, 'findFirst', async () => { lookups += 1; return lookups === 1 ? null : original; });
+  stub(prisma, '$transaction', async () => {
+    throw Object.assign(new Error('Unique constraint failed on (userId, idempotencyKey)'), { code: 'P2002' });
+  });
+  const order = await createOrder(testUser.id, {
+    ...checkoutInput,
+    email: 'buyer@example.test',
+    idempotencyKey: '7a2b3c4d-5e6f-4a8b-9c0d-1e2f3a4b5c6d',
+  });
+  assert.equal(order, original);
+  assert.equal(emailsSent, 0);
+});
+
+test('a non-idempotency unique violation is not mistaken for a replay', async () => {
+  stubCheckoutWrites();
+  stub(prisma, '$transaction', async () => {
+    throw Object.assign(new Error('Unique constraint failed on sku'), { code: 'P2002' });
+  });
+  await assert.rejects(
+    createOrder(testUser.id, { ...checkoutInput, idempotencyKey: '8b3c4d5e-6f7a-4b9c-8d0e-2f3a4b5c6d7e' }),
+    (error: unknown) => error instanceof Error && 'code' in error && error.code === 'P2002',
+  );
+});
+
+test('Resend requests carry a timeout signal so a hung provider cannot hold a request open', async () => {
+  const { config } = await import('../src/lib/config.js');
+  const previous = { key: config.RESEND_API_KEY, from: config.RESEND_FROM_EMAIL };
+  config.RESEND_API_KEY = 're_test_key_for_unit_tests';
+  config.RESEND_FROM_EMAIL = 'orders@example.test';
+  let signal: AbortSignal | undefined;
+  try {
+    stub(globalThis, 'fetch', async (_input, init) => {
+      signal = init?.signal ?? undefined;
+      return new Response('{}', { status: 200 });
+    });
+    await emailProvider.send({ to: 'buyer@example.test', subject: 'Test', text: 'Test' });
+  } finally {
+    config.RESEND_API_KEY = previous.key;
+    config.RESEND_FROM_EMAIL = previous.from;
+  }
+  assert.ok(signal instanceof AbortSignal);
+});
+
+test('a concurrent payment initiation reuses the checkout session that was stored first', async () => {
+  const payment = {
+    id: 'payment-monime-1',
+    orderId: 'order-test-1',
+    provider: 'monime',
+    transactionRef: 'MONIME-test-ref',
+    amount: { toString: () => '20251.00' },
+    currency: 'SLE',
+    status: 'PENDING',
+    providerSessionId: null,
+    payload: null,
+  };
+  let sessionEvents = 0;
+  stub(prisma.user, 'findUnique', async () => ({ ...testUser, isActive: true }));
+  stub(prisma.order, 'findFirst', async () => ({ id: payment.orderId, userId: testUser.id, status: 'PENDING', payment }));
+  stub(globalThis, 'fetch', async (input, init) => {
+    if (String(input).startsWith('https://api.monime.io/')) {
+      return new Response(JSON.stringify({
+        success: true,
+        result: { id: 'chk-losing-session', status: 'pending', redirectUrl: 'https://checkout.monime.io/losing-session' },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return httpFetch(input, init);
+  });
+  // This request lost the race: the other request already stored its session.
+  stub(prisma.payment, 'updateMany', async () => ({ count: 0 }));
+  stub(prisma.payment, 'findUniqueOrThrow', async () => ({
+    ...payment,
+    providerSessionId: 'chk-winning-session',
+    payload: JSON.stringify({ redirectUrl: 'https://checkout.monime.io/winning-session' }),
+  }));
+  stub(prisma.paymentEvent, 'create', async () => { sessionEvents += 1; return {}; });
+  stub(prisma, '$transaction', async (callback) => (
+    (callback as (transaction: typeof prisma) => Promise<unknown>)(prisma)
+  ));
+
+  const response = await fetch(`${baseUrl}/payments/initiate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookieFor() },
+    body: JSON.stringify({ orderId: payment.orderId }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal((await response.json() as { data: { payment: { redirectUrl: string } } }).data.payment.redirectUrl, 'https://checkout.monime.io/winning-session');
+  assert.equal(sessionEvents, 0);
+});
+
+test('a cancellation that wins the status race restocks from the variant mirror, not by delta', async () => {
+  let mirrorUpdate: Record<string, unknown> | undefined;
+  stub(prisma.order, 'findUnique', async () => ({
+    id: 'order-test-1',
+    status: 'PENDING',
+    paymentStatus: 'PENDING',
+    paymentMethod: 'CASH_ON_DELIVERY',
+    items: [{ productId: 'product-test-1', variantId: 'variant-test-1', quantity: 2 }],
+  }));
+  stub(prisma.order, 'updateMany', async () => ({ count: 1 }));
+  stub(prisma.productVariant, 'findUnique', async () => ({ id: 'variant-test-1', isDefault: true }));
+  stub(prisma.productVariant, 'update', async () => ({}));
+  stub(prisma.productVariant, 'findFirst', async () => ({ stock: 7, price: '125.50' }));
+  stub(prisma.product, 'update', async (argument) => { mirrorUpdate = argument as Record<string, unknown>; return {}; });
+  stub(prisma.inventoryMovement, 'create', async () => ({}));
+  stub(prisma.order, 'update', async (argument) => ({
+    id: 'order-test-1', status: (argument as { data: { status: string } }).data.status, userId: testUser.id, email: null,
+  }));
+  stub(prisma.notification, 'create', async () => ({}));
+  stub(prisma.auditLog, 'create', async () => ({}));
+  stub(prisma, '$transaction', async (callback) => (
+    (callback as (transaction: typeof prisma) => Promise<unknown>)(prisma)
+  ));
+  await updateOrderStatus('order-test-1', 'CANCELLED', 'staff-test-1');
+  assert.deepEqual(mirrorUpdate?.where, { id: 'product-test-1' });
+  assert.deepEqual(mirrorUpdate?.data, { stock: 7, price: '125.50' });
+});
+
+test('inventory adjustments keep the product stock mirror equal to the default variant', async () => {
+  let variantStock = 4;
+  let mirrorUpdate: Record<string, unknown> | undefined;
+  stub(prisma.user, 'findUnique', async () => ({ ...testUser, role: 'STAFF', isActive: true }));
+  stub(prisma.productVariant, 'findFirst', async () => ({
+    id: 'variant-test-1', productId: 'product-test-1', name: 'Standard', sku: 'RICE-001',
+    price: '125.50', stock: variantStock, isDefault: true,
+  }));
+  stub(prisma.productVariant, 'updateMany', async (argument) => {
+    variantStock += (argument as { data: { stock: { increment: number } } }).data.stock.increment;
+    return { count: 1 };
+  });
+  stub(prisma.product, 'update', async (argument) => { mirrorUpdate = argument as Record<string, unknown>; return {}; });
+  stub(prisma.inventoryMovement, 'create', async () => ({}));
+  stub(prisma.product, 'findUniqueOrThrow', async () => ({ id: 'product-test-1', name: 'Test Rice', sku: 'RICE-001' }));
+  stub(prisma.auditLog, 'create', async () => ({}));
+  stub(prisma, '$transaction', async (callback) => (
+    (callback as (transaction: typeof prisma) => Promise<unknown>)(prisma)
+  ));
+  const response = await fetch(`${baseUrl}/admin/inventory/adjustments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookieFor('STAFF') },
+    body: JSON.stringify({ productId: 'product-test-1', variantId: 'variant-test-1', quantity: 3, reason: 'Stock count correction' }),
+  });
+  assert.equal(response.status, 201);
+  assert.deepEqual(mirrorUpdate?.data, { stock: 7, price: '125.50' });
+});
+
+test('catalog sorting adds a unique id tiebreaker so paging is stable', async () => {
+  let orderBy: unknown;
+  stub(prisma.product, 'findMany', async (argument) => {
+    orderBy = (argument as { orderBy: unknown }).orderBy;
+    return [];
+  });
+  stub(prisma.product, 'count', async () => 0);
+  const response = await fetch(`${baseUrl}/products?sort=price-asc&page=2`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(orderBy, [{ price: 'asc' }, { id: 'asc' }]);
+});
+
+test('public catalog responses expose only storefront fields, not provenance or operations data', async () => {
+  const decimal = (value: string) => ({ toString: () => value });
+  stub(prisma.product, 'findFirst', async () => ({
+    id: 'product-test-1',
+    name: 'Test Rice',
+    brand: 'Test Brand',
+    slug: 'test-rice',
+    description: 'Long grain rice',
+    sku: 'PRODUCT-SKU',
+    price: decimal('125.50'),
+    compareAtPrice: null,
+    stock: 9,
+    imageStatus: 'APPROVED',
+    imageUrl: 'https://images.example.test/rice.jpg',
+    thumbnailUrl: 'https://images.example.test/rice-thumb.jpg',
+    altText: 'Rice package',
+    attribution: 'Photo credit: Example Photographer, CC BY-SA 4.0',
+    sourcePageUrl: 'https://source.example.test/rice',
+    license: 'internal licence note',
+    imageSource: 'admin-uploaded-cloudinary',
+    cloudinaryPublicId: 'monoprix/products/internal-public-id',
+    reviewedAt: new Date('2026-01-01T00:00:00Z'),
+    createdAt: new Date('2026-01-01T00:00:00Z'),
+    updatedAt: new Date('2026-01-02T00:00:00Z'),
+    categoryId: 'category-test-1',
+    category: { id: 'category-test-1', name: 'Pantry', slug: 'pantry' },
+    variants: [{
+      id: 'variant-test-1',
+      productId: 'product-test-1',
+      name: '1 kg',
+      quantity: decimal('1'),
+      unit: 'kg',
+      sku: 'RICE-001-1KG',
+      price: decimal('125.50'),
+      stock: 9,
+      isActive: true,
+      isDefault: true,
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+    }],
+    productImages: [{
+      id: 'image-test-1',
+      productId: 'product-test-1',
+      imageUrl: 'https://images.example.test/rice.jpg',
+      altText: 'Rice package',
+      isPrimary: true,
+      order: 0,
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+    }],
+  }));
+  const response = await fetch(`${baseUrl}/products/slug/test-rice`);
+  assert.equal(response.status, 200);
+  const product = (await response.json() as { data: { product: Record<string, unknown> } }).data.product;
+  for (const internal of ['license', 'imageSource', 'cloudinaryPublicId', 'reviewedAt', 'createdAt', 'updatedAt', 'categoryId']) {
+    assert.equal(internal in product, false, `${internal} must not be public`);
+  }
+  assert.equal('productId' in (product.variants as Array<Record<string, unknown>>)[0], false);
+  // Fields the storefront and attribution rely on remain present.
+  assert.equal(product.attribution, 'Photo credit: Example Photographer, CC BY-SA 4.0');
+  assert.equal(product.sourcePageUrl, 'https://source.example.test/rice');
+  assert.equal(product.sku, 'RICE-001-1KG');
+  assert.equal(product.price, '125.50');
+  assert.equal(product.stock, 9);
+});
+
+test('the store config exposes the delivery fee that the order total is computed with', async () => {
+  const response = await fetch(`${baseUrl}/store/config`);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json() as { data: unknown }).data, { currency: 'SLE', deliveryFee: DEFAULT_DELIVERY_FEE });
 });
 
 test('product creation validates required fields and returns field-level details', async () => {
