@@ -35,7 +35,8 @@ export async function createOrder(userId: string, input: CreateOrderInput) {
 
   let order;
   try {
-    order = await prisma.$transaction(async (transaction) => {
+    order = await prisma.$transaction(
+      async (transaction) => {
       const cart = await transaction.cart.findUnique({
         where: { userId },
         include: { items: { include: { product: true, variant: true } } },
@@ -167,7 +168,12 @@ export async function createOrder(userId: string, input: CreateOrderInput) {
       });
 
       return created;
-    });
+      },
+      {
+        maxWait: 10000,
+        timeout: 15000,
+      },
+    );
   } catch (error) {
     // A concurrent submit with the same Idempotency-Key committed first and the unique constraint
     // rejected this one. Replay the order that was created, so the client sees success instead of a
